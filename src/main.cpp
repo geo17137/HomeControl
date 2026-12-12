@@ -202,6 +202,12 @@
  *  - Add Alexa commands : Garage, Irrigation, Arrosage citrons  
  *  @version 2026.10.21
  *  - Update Alexa commands, add static ip addr for debug 
+ *  @version 2026.12.12
+ * - Démarrage : lecture stricte des paramètres (bornes, valeurs par défaut),
+ *   remontage LittleFS avant tout formatage, mode sans échec après 3 plantages
+ * - Concurrence : file de messages vers loop() pour MQTT/Alexa/timers,
+ *   verrous sur les E/S (74HC595/165) et sur LittleFS
+ * - IHM locale : bouton lu par scrutation (plus d'ISR OneButton)
  */
 
 #include "main.h"
