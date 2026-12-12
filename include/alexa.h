@@ -8,6 +8,7 @@
 #include "simple_param.h"
 #include "files.h"
 #include "mtr86.h"
+#include "loop_sync.h"
 
 extern fauxmoESP fauxmo;
 void initAlexa();
@@ -24,6 +25,8 @@ extern void onVanneEst();
 extern void offVanneEst();
 extern void startTankFilling();
 extern void stopTankFilling();
+extern void startPac();
+extern void stopPac();
 
 extern unsigned int wateringNoTimeOut;
 extern SimpleParam* cPersistantParam;
@@ -31,8 +34,8 @@ extern FileLittleFS* filePersistantParam;
 extern TACHE_T tache_t_monoPacOn;
 extern TACHE_T tache_t_monoPacOff;
 extern unsigned garageStatus;
-boolean _state;
-unsigned char _value;
+static boolean _state;
+static unsigned char _value;
 
 #define S_CUISINE "Four"
 #define S_VMC "Vmc"

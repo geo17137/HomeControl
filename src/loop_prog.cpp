@@ -458,40 +458,25 @@ void _stopVMC() {
 
 void _startWateringLemon() {
   commun2_1();
-  on(O_TRANSFO);
-  on(O_EV_EST);
+  setDelay(tache_t_cmdEvEst, secToTicks(cDlyParam->get(EAST_VALVE_ON_TIME)));
   t_start(tache_t_cmdEvEst);
+  onVanneEst();
 }
 
 void _stopWateringLemon() {
   commun2_1();
-  off(O_EV_EST);
-  off(O_TRANSFO);
   t_stop(tache_t_cmdEvEst);
+  offVanneEst();
 }
 
 void _startPowerPac() {
   commun2_1();
-  irSendPacOff = false;
-  on(O_PAC);
-#ifdef PERSISTANT_PAC  
-// A vérifier si c'est judicieux 
-//  cPersistantParam->set(PAC, 1);
-//  filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
-#endif  
-  t_stop(tache_t_monoPacOff);
-  t_start(tache_t_monoPacOn);
+  startPac();
 }
 
 void _stopPowerPac() {
   commun2_1();
-  t_start(tache_t_monoPacOff); // arrêt temporisé de la PAC
-  irSendPacOff = true;
-#ifdef PERSISTANT_PAC 
-// A vérifier si c'est judicieux    
-//  cPersistantParam->set(PAC, 0);
-//  filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
-#endif
+  stopPac();
 }
 
 //----------------------------------------------------------------------
@@ -1197,10 +1182,8 @@ void buttonFuncLevel2_2_3() {
 //--------------------------------------------------------
 // Heure été/hivers
 void buttonFuncLevel2_3_0() {
-  // rotary = cDlyParam->get(OFFSET_SUMMER_TIME_OFF) == 0 ? 1 : 0;
-  // Heure d'été 1, hivers 2
-    // Prépositionne l'actions probable
-  rotary = cDlyParam->get(SUMMER_TIME) == WINTER_TIME_OFFSET ? SUMMER_TIME_OFFSET : WINTER_TIME_OFFSET;
+  // Prépositionne l'action probable : 0 = "-On" (été), 1 = "-Off" (hiver)
+  rotary = (cDlyParam->get(SUMMER_TIME) == WINTER_TIME_OFFSET) ? 0 : 1;
   prepareOnOff(_summerTimeOn, _summerTimeOff);
 }
 

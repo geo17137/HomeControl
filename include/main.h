@@ -20,7 +20,7 @@
 #ifndef MAIN_H
 #define MAIN_H
 
-const char* version = "26.10.21";
+const char* version = "26.12.12";
 
 // Definitions for print modes
 #define WEB_PRINT false
@@ -47,6 +47,7 @@ const char* version = "26.10.21";
 #endif
 // #include "display.h"
 #include "mtr86.h"
+#include "loop_sync.h"
 #include "param.h"
 #include "simple_param.h"
 #include "rotary_encoder.h"
@@ -125,10 +126,15 @@ const char* msgTimer[5] =    {"-Time wattering",
                               "-Quit"};
 
 // Summer time activation message
-const char* msgSummerTm[1] = {"-Summer time ?"};
+// const char* msgSummerTm[1] = {"-Summer time ?"};
+// Correction Antigravity
+const char* msgSummerTm[2] = {"-Summer time ?",
+                              "-Quit"};
 
 // Log setting activation message
-const char* msgLogSetting[1] = {"-Log setting ?"};
+// const char* msgLogSetting[1] = {"-Log setting ?"};
+const char* msgLogSetting[2] = {"-Log setting ?",
+                                "-Quit"};
 
 // Scheduled action messages
 const char* msgScheduledAction[5] ={"-Power cook schedule",
@@ -227,6 +233,8 @@ fauxmoESP fauxmo;
 #endif
 // Pre-declared function prototypes
 void PubSubCallback(char* topic, byte* payload, unsigned int length);
+void startPac();
+void stopPac();
 // void writeLogs(const char * msg);
 void deleteLogs();
 const char *getDate();

@@ -206,6 +206,8 @@
 
 #include "main.h"
 #include "io.h"
+#include <esp_system.h>
+#include <esp_attr.h>
 
 #ifdef FORCE_IP
 IPAddress local_IP(192, 168, 1, 219);
@@ -277,7 +279,30 @@ void dly(unsigned long ms) {
 }
 
 void printMqttDebugValue(const char* value) {
-  mqttClient.publish(TOPIC_DEBUG_VALUE, value);
+  mqttPublish(TOPIC_DEBUG_VALUE, value);
+}
+
+/**
+ * @brief Publication MQTT directe. Réservée à la tâche loop() : PubSubClient n'est pas
+ *        réentrant. Les autres tâches (timers, Alexa) appellent mqttPublish() qui dépose
+ *        le message dans une file vidée par loopDispatch() (voir loop_sync.h).
+ */
+bool mqttPublishDirect(const char* topic, const char* payload) {
+  return mqttClient.publish(topic, payload);
+}
+
+/**
+ * @brief Exécute dans loop() les demandes déposées par les autres tâches
+ *        et signale les messages perdus (file pleine).
+ */
+static void loopDispatch() {
+  static uint32_t droppedReported = 0;
+  loopSyncDrain(8);
+  uint32_t dropped = loopSyncDropped();
+  if (dropped != droppedReported) {
+    droppedReported = dropped;
+    Serial.printf("loop_sync : %u message(s) perdu(s)\n", (unsigned)dropped);
+  }
 }
 
 // void publish(const char* topic, const char* payload) {
@@ -322,6 +347,74 @@ const char* bootRaison() {
   }
 }
 
+//--------------------------------------------------------------------------------------------
+// Disjoncteur anti boot-loop
+//
+// Si un fichier de paramètres de la flash est altéré (vide, tronqué, illisible) et que le
+// programme plante à chaque démarrage, rien ne le réparait : il fallait effacer la flash.
+// Le compteur est en RTC_NOINIT : il survit aux reset logiciels, panic et watchdog,
+// mais pas à une coupure d'alimentation (il est alors réinitialisé).
+// Après BOOT_LOOP_THRESHOLD plantages consécutifs avant d'avoir tourné BOOT_OK_DELAY_MS,
+// les fichiers de paramètres sont mis en quarantaine (*.bad) et recréés avec leurs
+// valeurs par défaut (mode "safe mode").
+//--------------------------------------------------------------------------------------------
+#define BOOT_LOOP_THRESHOLD 3
+#define BOOT_OK_DELAY_MS    60000UL
+#define RTC_MAGIC_VALUE     0x48435452UL
+
+RTC_NOINIT_ATTR static uint32_t rtcMagic;
+RTC_NOINIT_ATTR static uint32_t rtcCrashCount;
+static boolean safeMode = false;
+
+static void bootGuard() {
+  esp_reset_reason_t r = esp_reset_reason();
+  if (rtcMagic != RTC_MAGIC_VALUE || r == ESP_RST_POWERON) {
+    rtcMagic = RTC_MAGIC_VALUE;
+    rtcCrashCount = 0;
+  }
+  else if (r == ESP_RST_PANIC || r == ESP_RST_INT_WDT ||
+           r == ESP_RST_TASK_WDT || r == ESP_RST_WDT) {
+    rtcCrashCount++;
+  }
+  else if (r != ESP_RST_BROWNOUT) {
+    // reset logiciel (reboot de 01:01, OTA, bouton...) : démarrage normal
+    rtcCrashCount = 0;
+  }
+  // Brownout : problème d'alimentation, pas de fichier altéré -> compteur inchangé
+  if (rtcCrashCount >= BOOT_LOOP_THRESHOLD) {
+    safeMode = true;
+    rtcCrashCount = 0;
+  }
+}
+
+/**
+ * Appelé depuis loop() : le démarrage est jugé réussi après BOOT_OK_DELAY_MS
+ */
+static void bootGuardLoopOk() {
+  static boolean done = false;
+  if (!done && millis() > BOOT_OK_DELAY_MS) {
+    done = true;
+    rtcCrashCount = 0;
+  }
+}
+
+/**
+ * Met un fichier en quarantaine (name -> name.bad) et affiche son contenu sur la liaison série
+ * pour analyser l'altération. La première copie .bad est conservée.
+ */
+static void quarantineFile(const char* name) {
+  if (!FileLittleFS::exist(name))
+    return;
+  String bad = String(name) + ".bad";
+  FileLittleFS dump(name);
+  Serial.printf("[safe mode] %s = ", name);
+  Serial.println(dump.readFile());
+  if (FileLittleFS::exist(bad.c_str()))
+    FileLittleFS::rmFile(name);
+  else
+    LittleFS_.rename(name, bad.c_str());
+}
+
 /**
  * @brief Récupère les paramètres des actions programmées et mémorisés 
  *        dans la mémoire flash.
@@ -335,7 +428,11 @@ FileLittleFS* initParam(boolean force) {
   if (!FileLittleFS::exist(PARAM_FILE_NAME) || force) {
     fileParam->writeFile(PARAM, "w");
   } 
-  cParam = new Param(fileParam->readFile().c_str());
+  cParam = new Param(fileParam->readFile().c_str(), PARAM);
+  if (cParam->repaired()) {
+    Serial.println("param.txt invalide -> valeurs par defaut");
+    fileParam->writeFile(cParam->getStr(), "w");
+  }
   fileParam->close();
 #ifdef DEBUG_OUTPUT
 //  cParam->print();
@@ -356,7 +453,11 @@ FileLittleFS* initDlyParam(boolean force) {
   if (!FileLittleFS::exist(DLY_PARAM_FILE_NAME) || force) {
     fileDlyParam->writeFile(DEFAUT_DELAY_PARAM, "w");
   }
-  cDlyParam = new SimpleParam(fileDlyParam->readFile().c_str(), ":", N_DLY_PARAM);
+  cDlyParam = new SimpleParam(fileDlyParam->readFile().c_str(), ":", N_DLY_PARAM, DEFAUT_DELAY_PARAM);
+  if (cDlyParam->repaired()) {
+    Serial.println("dlyParam.txt invalide -> valeurs par defaut");
+    fileDlyParam->writeFile(cDlyParam->getStr(), "w");
+  }
   fileDlyParam->close();
   // cDlyParam->print();
 #ifdef DEBUG_OUTPUT
@@ -377,7 +478,11 @@ FileLittleFS* initPersitantFileDevice(boolean force) {
   if (!FileLittleFS::exist(FILE_PERSISTANT_DEVICE) || force) {
     filePersistantParam->writeFile(PERSISTANT, "w");
   }
-  cPersistantParam = new SimpleParam(filePersistantParam->readFile().c_str(), ":", N_PERSISTANT_PARAM);
+  cPersistantParam = new SimpleParam(filePersistantParam->readFile().c_str(), ":", N_PERSISTANT_PARAM, PERSISTANT);
+  if (cPersistantParam->repaired()) {
+    Serial.println("persistant.txt invalide -> valeurs par defaut");
+    filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
+  }
   filePersistantParam->close();
 #ifdef DEBUG_OUTPUT
   cPersistantParam->print();
@@ -397,7 +502,11 @@ FileLittleFS* initGlobalScheduledParam(boolean force) {
   if (!FileLittleFS::exist(GLOBAL_SCHEDULED_PARAM_FILE_NAME) || force) {
     fileGlobalScheduledParam->writeFile(DEFAUT_GLOBAL_SCHEDULED_PARAM, "w");
   }
-  cGlobalScheduledParam = new SimpleParam(fileGlobalScheduledParam->readFile().c_str(), ":", MAX_ITEMS_GLOBAL_SCHEDULED_PARAM);
+  cGlobalScheduledParam = new SimpleParam(fileGlobalScheduledParam->readFile().c_str(), ":", MAX_ITEMS_GLOBAL_SCHEDULED_PARAM, DEFAUT_GLOBAL_SCHEDULED_PARAM);
+  if (cGlobalScheduledParam->repaired()) {
+    Serial.println("globalScheduled.txt invalide -> valeurs par defaut");
+    fileGlobalScheduledParam->writeFile(cGlobalScheduledParam->getStr(), "w");
+  }
   fileGlobalScheduledParam->close();
 #ifdef DEBUG_OUTPUT
   cGlobalScheduledParam->print();
@@ -578,7 +687,7 @@ void publishGpio() {
       vmcMode,
       gpioReadPac());
       // Serial.println(tabValue);
-    mqttClient.publish(TOPIC_GPIO, tabValue);
+    mqttPublish(TOPIC_GPIO, tabValue);
 }
 
 /**
@@ -739,6 +848,8 @@ boolean initMQTTClient(boolean flagDisplay) {
  */
 void setup() {
   char buffer[24];
+  // Avant toute création de timer ou de serveur Alexa
+  loopSyncInit();
   // Désactiver toutes les actions tant que pas initialisé
   onRotary = nullFunc;
   onDoubleClick = nullFunc;
@@ -749,6 +860,8 @@ void setup() {
   Serial.begin(115200);
   delay(100);
   Serial.println(bootRaison());
+  bootGuard();
+  Serial.printf("crash consecutifs=%u, safe mode=%d\n", (unsigned)rtcCrashCount, (int)safeMode);
   initGpio();
 #ifdef IO_TEST
   Serial.println("Esp start");
@@ -789,6 +902,17 @@ void setup() {
   delay(500);
   // fileDateParam = initDateParam(false);
   fileLogs = initLogs(FORCE_LOGS);
+  Serial.printf("formatages LittleFS=%u, safe mode=%u\n",
+                (unsigned)FileLittleFS::counter("fsfmt"), (unsigned)FileLittleFS::counter("safemode"));
+  if (safeMode) {
+    // Boot loop détecté : les fichiers de paramètres sont mis de côté puis recréés
+    // avec leurs valeurs par défaut par les init* ci-dessous.
+    FileLittleFS::countEvent("safemode");
+    quarantineFile(PARAM_FILE_NAME);
+    quarantineFile(DLY_PARAM_FILE_NAME);
+    quarantineFile(GLOBAL_SCHEDULED_PARAM_FILE_NAME);
+    quarantineFile(FILE_PERSISTANT_DEVICE);
+  }
   fileParam = initParam(FORCE_INIT_PARAM);
   fileDlyParam = initDlyParam(FORCE_INIT_DLY_PARAM);
   fileGlobalScheduledParam = initGlobalScheduledParam(FORCE_GLOBAL_SCHEDULED_PARAM);
@@ -810,6 +934,8 @@ void setup() {
   // Temps de lecture des infos
   delay(1000);
   logsWrite(bootRaison());
+  if (safeMode)
+    logsWrite("Safe mode : parametres par defaut");
   // Serial.println(strlen(cParam->getStr()));
   // cParam->print();
 
@@ -823,13 +949,13 @@ void setup() {
   // ****** Pas d'accès fichier dans un monostable (kernel panic) ******
   // ****** Pas d'envois repété de messages MQTT (kernel panic)   ******
   // Monostable durée max lance arrosage
-  tache_t_watering = t_cree(monoWatering, cvrtic(cDlyParam->get(TIME_WATERING) * 1000));
+  tache_t_watering = t_cree(monoWatering, secToTicks(cDlyParam->get(TIME_WATERING)));
   // Monostable durée remplissage réservoir
-  tache_t_tankFilling = t_cree(monoTankFilling, cvrtic(cDlyParam->get(TIME_TANK_FILLING) * 1000));
+  tache_t_tankFilling = t_cree(monoTankFilling, secToTicks(cDlyParam->get(TIME_TANK_FILLING)));
   // Monostable durée max mise sous pression surpresseur
-  tache_t_surpressorFilling = t_cree(monoSurpressorFilling, cvrtic(cDlyParam->get(TIME_SUPRESSOR) * 1000));
+  tache_t_surpressorFilling = t_cree(monoSurpressorFilling, secToTicks(cDlyParam->get(TIME_SUPRESSOR)));
   // Monostable durée ouverture electrovanne EST
-  tache_t_cmdEvEst = t_cree(monoCmdEvEst, cvrtic(cDlyParam->get(EAST_VALVE_ON_TIME) * 1000));
+  tache_t_cmdEvEst = t_cree(monoCmdEvEst, secToTicks(cDlyParam->get(EAST_VALVE_ON_TIME)));
   // Monostable délais de coupure de la PAC après commande d'arrét PAC
   tache_t_monoPacOff = t_cree(monoPacOff, cvrtic(DLY_PAC_OFF) * 1000);
   // Monostable délais d'envoi des commande vers la PAC après mise sous tension
@@ -863,12 +989,12 @@ void setup() {
   if (!cPersistantParam->get(PAC)) {
     off(O_PAC);
     pacStatus = PAC_STATUS_OFF;
-    mqttClient.publish(TOPIC_STATUS_PAC, S_OFF);     
+    mqttPublish(TOPIC_STATUS_PAC, S_OFF);     
   }
   else {
     on(O_PAC);
     pacStatus = PAC_STATUS_ON;
-    mqttClient.publish(TOPIC_STATUS_PAC, S_ON);      
+    mqttPublish(TOPIC_STATUS_PAC, S_ON);      
     t_start(tache_t_monoPacOn);
   }
 #endif  
@@ -907,11 +1033,11 @@ void setup() {
   initAlexa();
   addDevices();
   Serial.println("Alexa command");
-  mqttClient.publish(TOPIC_GARAGE_GET_STATUS, "");
+  mqttPublish(TOPIC_GARAGE_GET_STATUS, "");
 #endif  
   Serial.println("End setup");
 }
-
+ 
 /**
  * @brief Monostable mise en route carte VMC
  * Fermeture relai carte VMC  après delai de mise sous tension
@@ -928,7 +1054,7 @@ void monoCmdVmcBoard(TimerHandle_t xTimer) {
 #endif
   // t_stop(tache_t_cmdVmcBoard);
   // Envoi de la commande vers la carte déportée
-  mqttClient.publish(VMC_BOARD_ACTION, S_ON);
+  mqttPublish(VMC_BOARD_ACTION, S_ON);
   if (!vmcFast)
     t_start(tache_t_cmdVmcBoardOff);  
 }
@@ -939,7 +1065,7 @@ void monoCmdVmcBoardOff(TimerHandle_t xTimer) {
 #endif
   // Envoi de la commande vers la carte déportée
   if (!vmcFast)
-    mqttClient.publish(VMC_BOARD_ACTION, S_OFF);
+    mqttPublish(VMC_BOARD_ACTION, S_OFF);
 }
 
 /*
@@ -951,8 +1077,33 @@ void monoPacOff(TimerHandle_t xTimer) {
   print("Mono Arret PAC\n", OUTPUT_PRINT);
 #endif
   off(O_PAC);
-  mqttClient.publish(TOPIC_STATUS_PAC, S_OFF);
+  pacStatus = PAC_STATUS_OFF;
+  mqttPublish(TOPIC_STATUS_PAC, S_OFF);
   irSendPacOff = false;
+}
+
+/**
+ * @brief Mise sous tension PAC et envoi IR différé.
+ */
+void startPac() {
+  irSendPacOff = false;
+  on(O_PAC);
+  pacStatus = PAC_STATUS_ON;
+  mqttPublish(TOPIC_STATUS_PAC, S_ON);
+  t_stop(tache_t_monoPacOff);
+  t_start(tache_t_monoPacOn);
+}
+
+/**
+ * @brief Envoi IR d'arrêt PAC et coupure alimentation différée.
+ */
+void stopPac() {
+  mqttPublish(TOPIC_PAC_IR_OFF, "");
+  irSendPacOff = true;
+  pacStatus = PAC_STATUS_OFFS;
+  mqttPublish(TOPIC_STATUS_PAC, S_OFF_SHUTDOWN);
+  t_start(tache_t_monoPacOff);
+  t_stop(tache_t_monoPacOn);
 }
 
 /**
@@ -961,7 +1112,7 @@ void monoPacOff(TimerHandle_t xTimer) {
  * @param xTimer 
  */
 void monoPacOn(TimerHandle_t xTimer) {
-  mqttClient.publish(TOPIC_PAC_IR_ON, "");
+  mqttPublish(TOPIC_PAC_IR_ON, "");
 }
 
 /**
@@ -991,7 +1142,7 @@ void monoSurpressorFilling(TimerHandle_t xTimer) {
   if (!startSupressorFilling2) {
     // Echec première tentative
     // Possibilité de reprise par bouton réarmement local ou à distance
-    mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "on");
+    mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "on");
     erreurSupresseur = true;
 #ifdef DEBUG_OUTPUT
     print("TOPIC_GPIO_DEFAUT_SUPRESSEUR  on\n", OUTPUT_PRINT);
@@ -1002,12 +1153,16 @@ void monoSurpressorFilling(TimerHandle_t xTimer) {
     // Problème sur le circuit hydraulique pompe surpresseur
     // Pas de troisième tentative, résolution du problème
     // par intervention physique
-    mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "on2");
+    mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "on2");
     erreurPompe = true;
 #ifdef DEBUG_OUTPUT
     print("TOPIC_GPIO_DEFAUT_SUPRESSEUR_N2  on\n", OUTPUT_PRINT);
 #endif
   }
+}
+
+static void logEndVanneEst() {
+  writeLogs("Fin irrigation façade SUD");
 }
 
 /**
@@ -1019,8 +1174,18 @@ void monoCmdEvEst(TimerHandle_t xTimer) {
 #ifdef DEBUG_OUTPUT
   print("monoCmdEvEst\n", OUTPUT_PRINT);
 #endif
+  cmdVanneEst = 1;
   off(O_TRANSFO);
   off(O_EV_EST);
+  t_stop(tache_t_monoDebit);
+  runInLoop(logEndVanneEst);
+}
+
+// Exécuté dans loop() : le LCD (bus I2C, plusieurs transactions par caractère)
+// ne supporte pas deux tâches en même temps
+static void backLightOffIfPanelClosed() {
+  if (!electricalPanelOpen)
+    backLightOff();
 }
 
 /**
@@ -1028,8 +1193,7 @@ void monoCmdEvEst(TimerHandle_t xTimer) {
  * @param xTimer 
  */
 void monoCmdBackLight(TimerHandle_t xTimer) {
-  if (!electricalPanelOpen)
-    backLightOff();
+  runInLoop(backLightOffIfPanelClosed);
 }
 
 /**
@@ -1037,7 +1201,7 @@ void monoCmdBackLight(TimerHandle_t xTimer) {
  * @param xTimer 
  */
 void monoCmdBackLight2(TimerHandle_t xTimer) {
-  backLightOff();
+  runInLoop(backLightOff);
 }
 
 /**
@@ -1045,7 +1209,7 @@ void monoCmdBackLight2(TimerHandle_t xTimer) {
  * @param xTimer 
  */
 void monoDefaultDisplay(TimerHandle_t xTimer) {
-  _ioDisplay();
+  runInLoop(_ioDisplay);
 }
 
 /**
@@ -1053,7 +1217,7 @@ void monoDefaultDisplay(TimerHandle_t xTimer) {
  * @param xTimer 
  */   
  void monoOffCircuit2(TimerHandle_t xTimer) {
-  mqttClient.publish(SUB_GPIO0_ACTION, "off");
+  mqttPublish(SUB_GPIO0_ACTION, "off");
 }
 
 /**
@@ -1080,6 +1244,17 @@ void monoDebit(TimerHandle_t xTimer) {
   count = ++count % MAX_PAS_PERIODE_DEBIT;
 }
 
+// Suite de la mise en sécurité, exécutée dans loop() : cDlyParam est modifié et sa chaine
+// écrite en flash par localLoop() (même tâche), jamais en même temps depuis un timer.
+// supressorFillingSecurity doit être positionné APRÈS la modification du paramètre :
+// localLoop() enregistre le fichier dès qu'il voit ce drapeau.
+static void surpressorSecurityTripped() {
+  cDlyParam->set(SUPRESSOR_EN, 0);
+  mqttPublish(TOPIC_SUPRESSOR_SECURITY, "on");
+  supressorFillingSecurity = true;
+  monoSurpressorSecurityStarted = false;
+}
+
 /**
  * @brief Monostable de surveillance surpresseur
  *  
@@ -1088,11 +1263,10 @@ void monoDebit(TimerHandle_t xTimer) {
 void monoSurpressorSecurity(TimerHandle_t xTimer) {
   if (cDlyParam->get(SURPRESSOR_SECURIT_EN) && 
       n_supressorFillingInTime >= MAX_SUPRESSOR_FILLING_IN_TIME ) {
+    // Coupure immédiate de la pompe : ne pas attendre loop() (peut être bloquée
+    // plusieurs secondes pendant une reconnexion WiFi / MQTT)
     off(O_POMPE);
-    cDlyParam->set(SUPRESSOR_EN, 0);
-    mqttClient.publish(TOPIC_SUPRESSOR_SECURITY, "on");
-    supressorFillingSecurity = true;
-    monoSurpressorSecurityStarted = false;
+    runInLoop(surpressorSecurityTripped);
   }
   else {
     supressorFillingSecurity = false;
@@ -1147,7 +1321,9 @@ void schedule() {
   // Mise à jour du jours courant (persistant) utilisé par circuit secondaire irrigation
   if (h == 0 && !flagJours) {
     flagJours = true;
-    joursCircuit2++;
+    // Borné : la valeur est stockée dans la chaine param (tampon de taille fixe)
+    if (joursCircuit2 < 999)
+      joursCircuit2++;
     item = cParam->get(IRRIGATION, 0);
     item.MMax = joursCircuit2;
     cParam->set(IRRIGATION, 0, item);
@@ -1189,15 +1365,15 @@ void schedule() {
         switch (deviceId) {
           case POWER_COOK:
           #ifdef DEBUG_OUTPUT_SCHEDULE
-          Serial.printf("%02d:%02d off(O_FOUR)\n", h, m);
+          Serial.printf("%02d:%02d on(O_FOUR)\n", h, m);
 #endif
 #ifdef PERSISTANT_POWER_COOK            
-          cPersistantParam->set(POWER_COOK, 0);
+          cPersistantParam->set(POWER_COOK, 1);
           filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
 #endif
           on(O_FOUR);
           // Mise à jour de l'IHM déportée
-          mqttClient.publish(TOPIC_STATUS_CUISINE, "on"); 
+          mqttPublish(TOPIC_STATUS_CUISINE, "on"); 
           break;
 
         case IRRIGATION: {
@@ -1213,8 +1389,8 @@ void schedule() {
             // Serial.printf("itemJ.HMax=%d, jours=%d\n", itemJ.HMax, jours);
             // Gestion de la commande déportée de la vanne gérant la période d'irrigation
             // non journalière
-            if (item.HMax >= joursCircuit2) {
-              mqttClient.publish(SUB_GPIO0_ACTION, "on");
+            if (joursCircuit2 >= item.HMax) {
+              mqttPublish(SUB_GPIO0_ACTION, "on");
               // La coupure est programmée dans le dispositif distant
               // Reset du compte de jours
               joursCircuit2 = 0;
@@ -1242,15 +1418,12 @@ void schedule() {
           break;
 
         case PAC:
-          // Serial.printf("%02d:%02d off(O_PAC)\n", h, m);
-          on(O_PAC);
+          startPac();
 #ifdef PERSISTANT_PAC       
           // Attention pas de timer
           cPersistantParam->set(PAC, 1);
           filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
 #endif           
-          // Envoi d'une commande IR retardée
-          t_start(tache_t_monoPacOn);
           break;
 
         case VMC:
@@ -1290,7 +1463,7 @@ void schedule() {
 #endif
           off(O_FOUR);
           // Mise à jour de l'IHM déportée
-          mqttClient.publish(TOPIC_STATUS_CUISINE, "off"); 
+          mqttPublish(TOPIC_STATUS_CUISINE, "off"); 
           break;
         // L a durée du remplissage du réservoir gérée par un monostable
         case IRRIGATION:
@@ -1309,15 +1482,9 @@ void schedule() {
 
         case PAC:
 #ifdef DEBUG_OUTPUT_SCHEDULE
-          Serial.printf("%02d:%02d PAC ON", h, m);
+          Serial.printf("%02d:%02d PAC OFF", h, m);
 #endif
-          // Envoi de la commande d'aarêt sur l'emetteur IR
-          mqttClient.publish(TOPIC_PAC_IR_OFF, "");
-          // Les commandes IR TOPIC_PAC_IR_OFF sont publiées dans loop
-          // irSendPacOff est mis à false dans monoPacOff
-          irSendPacOff = true; 
-          // Coupure retardée de l'alimentation de la PAC 
-          t_start(tache_t_monoPacOff);
+          stopPac();
 #ifdef PERSISTANT_PAC            
           cPersistantParam->set(PAC, 0);
           filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
@@ -1357,7 +1524,7 @@ void schedule() {
 void startWatering(int timeout) {
   // Serial.println("Start waterring");
   if (timeout) {
-    setDelay(tache_t_watering, cvrtic(cDlyParam->get(TIME_WATERING) * 1000));
+    setDelay(tache_t_watering, secToTicks(cDlyParam->get(TIME_WATERING)));
     t_start(tache_t_watering);
     wateringNoTimeOut = 0;
   }
@@ -1391,7 +1558,7 @@ void stopWatering() {
  * @retval None
  */
 void startTankFilling() {
-  setDelay(tache_t_tankFilling, cvrtic(cDlyParam->get(TIME_TANK_FILLING) * 1000));
+  setDelay(tache_t_tankFilling, secToTicks(cDlyParam->get(TIME_TANK_FILLING)));
   t_start(tache_t_tankFilling);
   isTankFilling = true;
   // Priorité au remplissage si utilisation de la pompe en cours
@@ -1597,7 +1764,7 @@ void setVmc(int cmd) {
   }
   char buffer[4];
   itoa(vmcMode, buffer, 10);
-  mqttClient.publish(TOPIC_STATUS_VMC, buffer); 
+  mqttPublish(TOPIC_STATUS_VMC, buffer); 
 }
 
 
@@ -1624,10 +1791,12 @@ void loop() {
 #endif
  
   ArduinoOTA.handle();
+  bootGuardLoopOk();
 #ifdef IO_TEST
   return;
 #endif    
   mqttClient.loop();
+  loopDispatch();
 #ifdef ALEXA  
   fauxmo.handle();
 #endif  
@@ -1692,12 +1861,14 @@ void loop() {
     // Ne mettre à jour l'affichage que si changement
     // ioChange est mis à true dans les fonctions off(port) et on(port)
     if (ioChange) { 
+      // Effacé avant display() : un on()/off() fait par un timer pendant l'affichage
+      // repositionne le drapeau et sera traité au prochain passage (sinon il serait perdu)
+      ioChange = false;
       display();
       // Publication de l'état des ports GPIO sur MQTT si client connecté
       if (appConnected==1) {
         publishGpio();
       }
-      ioChange = false;
     }  
     
     // Ancienne méthode de scrutation des ports E/S,
@@ -1753,7 +1924,7 @@ void loop() {
   // Envoi toutes les 15s d'une commande IR off sur la PAC si cycle d'arrèt
   if (irSendPacOff && millis() - tpsIr > INTERVAL_IR_SEND) {
     tpsIr = millis();
-    mqttClient.publish(TOPIC_PAC_IR_OFF, "");  
+    mqttPublish(TOPIC_PAC_IR_OFF, "");  
   }
 
   // Appel de schedule toutes les minutes
@@ -1766,13 +1937,12 @@ void loop() {
   // Envoi du niveau en db WiFi RSSI
   if (millis() - tpsWifiSignalStreng > INTERVAL_WIFI_STRENG_SEND ) {
     tpsWifiSignalStreng = millis();
-    if (!isLcdDisplayOn || !wifiConnected) {
-      return;
-    //long rssi = WiFi.RSSI();
-      sprintf(rssi_buffer, "RSSI:%ld", WiFi.RSSI());
-    // Test niveau RSSI
-    // mqttClient.publish(TOPIC_WIFI_STRENG, rssi_buffer);
-      lcdPrintRssi(rssi_buffer);
+    wifiConnected = WiFi.isConnected();
+    if (isLcdDisplayOn && wifiConnected) {
+      snprintf(rssi_buffer, sizeof(rssi_buffer), "RSSI:%ld", (long)WiFi.RSSI());
+      // Test niveau RSSI
+      // mqttPublish(TOPIC_WIFI_STRENG, rssi_buffer);
+      lcdPrintRssi(&rssi_buffer[5]);
     }
   }  
   
@@ -1822,14 +1992,14 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
     cParam->set(IRRIGATION, 0, item);
     cParam->updateStringParam(cParam->getStr());
     // cParam->print();
-    mqttClient.publish(TOPIC_PARAM, cParam->getStr());
+    mqttPublish(TOPIC_PARAM, cParam->getStr());
     if (erreurSupresseurEvent) {
       erreurSupresseurEvent = false;
-      mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "on");
+      mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "on");
     }
     if (erreurPompEvent) {
       erreurPompEvent = false;
-      mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "on2");
+      mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "on2");
     }
     // if (supressorFillingSecurity){
     //   mqttClient.publish(TOPIC_SUPRESSOR_SECURITY, "on");
@@ -1842,28 +2012,36 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
   //------------------  TOPIC_WRITE_PARAM ----------------------
   // Attention taille du message importante 
   if (cmp(topic, TOPIC_WRITE_PARAM)) {
-    cParam->setStr(strPayload.c_str());
+    // Message invalide (longueur, champs, plages) : rejeté, rien n'est écrit en flash
+    if (!cParam->setStr(strPayload.c_str())) {
+      Serial.println("param rejete");
+      return;
+    }
 #ifdef DEBUG_OUTPUT
     print(cParam->getStr(), OUTPUT_PRINT);
 #endif
-    fileParam->writeFile(strPayload.c_str(), "w");
+    // On écrit la forme canonique validée, pas le message brut
+    fileParam->writeFile(cParam->getStr(), "w");
     return;
   }
   //------------------  TOPIC_GET_DLY_PARAM ----------------------
   if (cmp(topic, TOPIC_GET_DLY_PARAM)) {
     // cDlyParam->print();
-    mqttClient.publish(TOPIC_DLY_PARAM, cDlyParam->getStr());
+    mqttPublish(TOPIC_DLY_PARAM, cDlyParam->getStr());
     return;
   }
   //------------------  TOPIC_WRITE_DLY_PARAM ----------------------
   if (cmp(topic, TOPIC_WRITE_DLY_PARAM)) {
-    cDlyParam->setStr(strPayload.c_str());
+    if (!cDlyParam->setStr(strPayload.c_str())) {
+      Serial.println("dly param rejete");
+      return;
+    }
 #ifdef DEBUG_OUTPUT
     print(cDlyParam->getStr(), OUTPUT_PRINT);
 #endif
-    fileDlyParam->writeFile(strPayload.c_str(), "w");
+    fileDlyParam->writeFile(cDlyParam->getStr(), "w");
     if (cDlyParam->get(SUPRESSOR_EN)) {
-       mqttClient.publish(TOPIC_SUPRESSOR_SECURITY, "off");
+       mqttPublish(TOPIC_SUPRESSOR_SECURITY, "off");
        supressorFillingSecurity = false;
     }
     // Mis à jour si modification de auto surpresseur
@@ -1885,19 +2063,19 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
       // Serial.println("TOPIC_CMD_ARROSAGE Stop watering");
       stopWatering();
       wateringNoTimeOut = 0;
-      mqttClient.publish(TOPIC_STATUS_WATERING, "off");    
+      mqttPublish(TOPIC_STATUS_WATERING, "off");    
       break;
     case 1:
       // Serial.println("Watering timeout");
       startWatering(TIMEOUT);
       wateringNoTimeOut = 0;
-      mqttClient.publish(TOPIC_STATUS_WATERING, "on");  
+      mqttPublish(TOPIC_STATUS_WATERING, "on");  
       break;
     case 2:
       // Serial.println("Watering no timeout");
       startWatering(NO_TIMEOUT);
       wateringNoTimeOut = 2;   
-      mqttClient.publish(TOPIC_STATUS_WATERING, "on");
+      mqttPublish(TOPIC_STATUS_WATERING, "on");
       break;
     }
     return;
@@ -1920,11 +2098,11 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
 #endif  
     if (cmd==1) {
       on(O_FOUR);
-      mqttClient.publish(TOPIC_STATUS_CUISINE, "on");      
+      mqttPublish(TOPIC_STATUS_CUISINE, "on");      
     }
     else  if (cmd==0){
       off(O_FOUR);
-      mqttClient.publish(TOPIC_STATUS_CUISINE, "off");   
+      mqttPublish(TOPIC_STATUS_CUISINE, "off");   
     }
     return;
   }
@@ -1940,7 +2118,7 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
     if (cmd) {
       on(O_TRANSFO);
       on(O_EV_EST);
-      setDelay(tache_t_cmdEvEst, cvrtic(cDlyParam->get(EAST_VALVE_ON_TIME) * 1000));
+      setDelay(tache_t_cmdEvEst, secToTicks(cDlyParam->get(EAST_VALVE_ON_TIME)));
       t_start(tache_t_cmdEvEst);
       onVanneEst();
     }
@@ -1964,14 +2142,7 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
     // Logique inversée pour relai PAC
     // 1 = arret
     if (cmd) {
-      // Arrèter la PAC via IR
-      // Serial.println("Arreter la PAC via IR");
-      mqttClient.publish(TOPIC_PAC_IR_OFF, "");
-      mqttClient.publish(TOPIC_STATUS_PAC, S_OFF_SHUTDOWN);           
-      // Couper alim PAC après DLY_OFF secondes
-      t_start(tache_t_monoPacOff); // Logique inversée pour relai PAC
-      t_stop(tache_t_monoPacOn);
-      irSendPacOff = true;
+      stopPac();
       // Mettre à jour l'affichage sur l'appli
       ioChange = true;
 #ifdef PERSISTANT_PAC
@@ -1979,16 +2150,10 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
 #endif
     }
     else {
-      // mettre la PAC sous tension
-      irSendPacOff = false;
-      on(O_PAC);  
-      mqttClient.publish(TOPIC_STATUS_PAC, S_OFF);     
-      mqttClient.publish(TOPIC_STATUS_PAC, S_ON);       
+      startPac();
 #ifdef PERSISTANT_PAC
       cPersistantParam->set(PAC, 1);
 #endif
-      t_start(tache_t_monoPacOn);
-      t_stop(tache_t_monoPacOff);
     }
 #ifdef PERSISTANT_PAC
     filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
@@ -2013,13 +2178,15 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
     // La taille du message est limitée par l'implémentation de MQTT
     // pour les ESP, il faut fractionner le message lignes/lignes
     while (i < logs.length()) {
-      String partial = logs.substring(i, logs.indexOf("\n", i) + 1);
-      mqttClient.publish(TOPIC_READ_LOGS, partial.c_str());
+      int nl = logs.indexOf("\n", i);
+      unsigned next = (nl < 0) ? logs.length() : (unsigned)(nl + 1);
+      String partial = logs.substring(i, next);
+      mqttPublish(TOPIC_READ_LOGS, partial.c_str());
       // Serial.print(partial);
-      i = logs.indexOf("\n", i) + 1;
+      i = next;
     }
     // Message de fin
-    mqttClient.publish(TOPIC_READ_LOGS, "#####");
+    mqttPublish(TOPIC_READ_LOGS, "#####");
     return;
   }
   //------------------  TOPIC_CLEAR_LOGS ----------------------
@@ -2041,7 +2208,7 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
                    version, WiFi.localIP().toString().c_str(), WiFi.RSSI(), getDate());
     // String info = String(version) + "\n" + WiFi.localIP().toString() + ", " + rssi_buffer + "db\n" + String(getDate());
     // Serial.println(info);
-    mqttClient.publish(TOPIC_READ_VERSION, info);
+    mqttPublish(TOPIC_READ_VERSION, info);
     return;
   }
   //------------------  TOPIC_WATCH_DOG_OFF ----------------------
@@ -2053,17 +2220,20 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
   }
   //------------------  TOPIC_GLOBAL_SCHED_GET ----------------------
   if (cmp(topic, TOPIC_GET_GLOBAL_SCHED)) {
-    mqttClient.publish(TOPIC_GLOBAL_SCHED, cGlobalScheduledParam->getStr());
+    mqttPublish(TOPIC_GLOBAL_SCHED, cGlobalScheduledParam->getStr());
     return;
   }
   //------------------  TOPIC_GLOBAL_SCHED_WRITE ----------------------
   if (cmp(topic, TOPIC_WRITE_GLOBAL_SCHED)) {
     // Mettre à jour l'objet
-    cGlobalScheduledParam->setStr(strPayload.c_str());
+    if (!cGlobalScheduledParam->setStr(strPayload.c_str())) {
+      Serial.println("global sched rejete");
+      return;
+    }
 #ifdef DEBUG_OUTPUT
     print(cGlobalScheduledParam->getStr(), OUTPUT_PRINT);
 #endif
-    fileGlobalScheduledParam->writeFile(strPayload.c_str(), "w");
+    fileGlobalScheduledParam->writeFile(cGlobalScheduledParam->getStr(), "w");
     return;
   }
   //------------------  TOPIC_APP_CONNECT ----------------------
@@ -2075,19 +2245,19 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
   if (cmp(topic, TOPIC_MQTT_GET_STATUS)) { 
     char buffer[4];
     itoa(vmcMode, buffer, 10);
-    mqttClient.publish(TOPIC_STATUS_VMC, buffer); 
-    mqttClient.publish(TOPIC_STATUS_CUISINE, gpioState(O_FOUR) ? "on" : "off"); 
+    mqttPublish(TOPIC_STATUS_VMC, buffer); 
+    mqttPublish(TOPIC_STATUS_CUISINE, gpioState(O_FOUR) ? "on" : "off"); 
     switch (pacStatus) {
-      case PAC_STATUS_OFF  : mqttClient.publish(TOPIC_STATUS_PAC, S_OFF); break; 
-      case PAC_STATUS_OFFS : mqttClient.publish(TOPIC_STATUS_PAC, S_OFF_SHUTDOWN); break;
-      case PAC_STATUS_ON   : mqttClient.publish(TOPIC_STATUS_PAC, S_ON); break;
+      case PAC_STATUS_OFF  : mqttPublish(TOPIC_STATUS_PAC, S_OFF); break; 
+      case PAC_STATUS_OFFS : mqttPublish(TOPIC_STATUS_PAC, S_OFF_SHUTDOWN); break;
+      case PAC_STATUS_ON   : mqttPublish(TOPIC_STATUS_PAC, S_ON); break;
     }
     if (!erreurSupresseur && !erreurPompe)
-      mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "off");
+      mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "off");
     else if (erreurSupresseur)
-      mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "on");
+      mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "on");
     else
-      mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "on2");             
+      mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "on2");             
     return;
   }
   //------------------  TOPIC_GARAGE_STATUS ----------------------

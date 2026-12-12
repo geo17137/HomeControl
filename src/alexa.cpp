@@ -17,11 +17,11 @@ void initAlexa() {
 void cuisine() {
   if (_state) {
     on(O_FOUR);
-    mqttClient.publish(TOPIC_STATUS_CUISINE, "on");
+    mqttPublish(TOPIC_STATUS_CUISINE, "on");
     return;
   }
   off(O_FOUR);
-  mqttClient.publish(TOPIC_STATUS_CUISINE, "off");
+  mqttPublish(TOPIC_STATUS_CUISINE, "off");
 }
 
 void vmc() {
@@ -46,31 +46,20 @@ void vmc() {
 
 void clim() {
   if (_state) {
-    // mettre la PAC sous tension
-    irSendPacOff = false;
-    on(O_PAC);
+    startPac();
 #ifdef PERSISTANT_PAC
     cPersistantParam->set(PAC, 1);
 #endif
-    t_start(tache_t_monoPacOn);
-    t_stop(tache_t_monoPacOff);
-    #ifdef PERSISTANT_PAC
-      cPersistantParam->set(PAC, 1);
-    #endif
   }
   else {
-      mqttClient.publish(TOPIC_PAC_IR_OFF, "");
-      // Couper alim PAC après DLY_OFF secondes
-      t_start(tache_t_monoPacOff); // Logique inversée pour relai PAC
-      t_stop(tache_t_monoPacOn);
-      irSendPacOff = true;
+    stopPac();
 #ifdef PERSISTANT_PAC
-      cPersistantParam->set(PAC, 0);
+    cPersistantParam->set(PAC, 0);
 #endif
   } 
-  #ifdef PERSISTANT_PAC
-    filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
-  #endif
+#ifdef PERSISTANT_PAC
+  filePersistantParam->writeFile(cPersistantParam->getStr(), "w");
+#endif
 }
 
 void setClimTemp() {
@@ -90,12 +79,12 @@ void arrosage() {
 void garage() {    
   if (_state && garageStatus == GARAGE_CLOSE)  {
     //Serial.println("1. mqttClient.publish(TOPIC_GARAGE_OPEN_CLOSE, \"1\")");
-    mqttClient.publish(TOPIC_GARAGE_OPEN_CLOSE, "1");
+    mqttPublish(TOPIC_GARAGE_OPEN_CLOSE, "1");
     return;
   }
   if (!_state && (garageStatus == GARAGE_OPEN || garageStatus == GARAGE_NOT_CLOSE))  {
     // Serial.println("2. mqttClient.publish(TOPIC_GARAGE_OPEN_CLOSE, \"1\")");
-    mqttClient.publish(TOPIC_GARAGE_OPEN_CLOSE, "1");
+    mqttPublish(TOPIC_GARAGE_OPEN_CLOSE, "1");
     return;
   }    
 }
@@ -112,6 +101,21 @@ void arrose_citrons() {
     onVanneEst();
   else
     offVanneEst();  
+}
+
+/**
+ * @brief Exécute une commande Alexa. Appelée par loop() (via runInLoop1), jamais par la
+ *        tâche async_tcp : les fonctions de funcToCall[] modifient les relais, les
+ *        timers, les fichiers de paramètres et publient sur MQTT.
+ * @param arg (id << 16) | (value << 8) | state
+ */
+static void alexaDispatch(uint32_t arg) {
+  unsigned id = (arg >> 16) & 0xFF;
+  _value = (unsigned char)((arg >> 8) & 0xFF);
+  _state = (arg & 0xFF) != 0;
+  // Par prudence on vérifie l'indice
+  if (id < SIZE)
+    funcToCall[id]();
 }
 
 void addDevices() {
@@ -137,11 +141,10 @@ void addDevices() {
   // La vérification de l'identifiant de l'appareil est plus simple si vous êtes certain de l'ordre dans lequel ils sont chargés et qu'il ne change pas.
   // Sinon, la comparaison du nom de l'appareil est plus sûre.
 
-    _state = state;
-    _value = value;
-    // Par prudence on vérifie l'indice
-    if (device_id < SIZE)
-      funcToCall[device_id]();
+    // Ce callback s'exécute dans la tâche async_tcp, pas dans loop() : il ne touche à rien
+    // (relais, MQTT, LCD, fichiers) et confie la commande à loop() par une file.
+    // Si la file est pleine la commande est perdue et comptée (loopSyncDropped()).
+    runInLoop1(alexaDispatch, ((uint32_t)device_id << 16) | ((uint32_t)value << 8) | (state ? 1u : 0u));
   });
 }
 #endif

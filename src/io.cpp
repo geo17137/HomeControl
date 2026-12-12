@@ -30,6 +30,32 @@ static unsigned fieldBitIO;
 // Valeur à écrire dans les regsitres à décalage
 static unsigned outputShiftedValue;
 
+/*
+ * Accès concurrents
+ * -----------------
+ * on()/off() sont appelés depuis plusieurs tâches FreeRTOS (loop, callbacks des timers
+ * monoXxx dans Tmr Svc, éventuellement l'ISR du bouton) sur deux coeurs.
+ * Sans protection :
+ *  - fieldBitIO est modifié par lecture-modification-écriture dans readByteInput()
+ *    (octet bas) et writeBitOutput() (octet haut) : une mise à jour peut être perdue ;
+ *  - deux envois simultanés vers les 74HC595 mélangent leurs horloges : le registre
+ *    matériel contient alors un état faux, alors que outputShiftedValue le croit
+ *    à jour. Le relais reste dans le mauvais état jusqu'au prochain changement ;
+ *  - deux lectures simultanées du 74HC165 renvoient des entrées fausses.
+ * Une seule section critique (spinlock, non imbriquée, quelques dizaines de µs)
+ * protège donc ces variables et les séquences d'horloge. Aucune des fonctions
+ * ci-dessous n'appelle une autre fonction verrouillée.
+ * Avec IO_DEBUG (Serial pendant la séquence) le verrou est désactivé.
+ */
+#ifdef IO_DEBUG
+#define IO_LOCK()
+#define IO_UNLOCK()
+#else
+static portMUX_TYPE ioMux = portMUX_INITIALIZER_UNLOCKED;
+#define IO_LOCK()   portENTER_CRITICAL_SAFE(&ioMux)
+#define IO_UNLOCK() portEXIT_CRITICAL_SAFE(&ioMux)
+#endif
+
 /**
  * @brief Lit les 8 entrées opto-isolée sur
  * la carte ES32A8. 
@@ -38,6 +64,8 @@ static unsigned outputShiftedValue;
  */
 unsigned readByteInput() {
   unsigned data = 0;
+  unsigned result;
+  IO_LOCK();
   digitalWrite(LOAD_165, LOW);
   digitalWrite(LOAD_165, HIGH);
   for (int i = 0; i < 8; i++) {
@@ -48,7 +76,9 @@ unsigned readByteInput() {
   fieldBitIO = fieldBitIO & 0xFFFF00;
   // Contact fermé = 0 sur la sortie de l'optocoupleur
   fieldBitIO = fieldBitIO | (~data & 0xff);
-  return fieldBitIO;
+  result = fieldBitIO;
+  IO_UNLOCK();
+  return result;
 }
 
 /**
@@ -83,6 +113,7 @@ void put74HC595(unsigned value) {
  * @brief Reset des registres à décalage
  */
 void clear74HC595() {
+  IO_LOCK();
   for (int i = 0; i < 24; i++) {
     digitalWrite(DATA_955, 0);
     digitalWrite(CLOCK_955, 1);
@@ -90,6 +121,7 @@ void clear74HC595() {
   }
   digitalWrite(LATCH_955, 1);
   digitalWrite(LATCH_955, 0);
+  IO_UNLOCK();
 }
 
 /**
@@ -104,6 +136,7 @@ void clear74HC595() {
  */
 void writeBitOutput(unsigned mask, int value) {
   unsigned outputShiftedValue_1;
+  IO_LOCK();
   if (value != 0)
     fieldBitIO = fieldBitIO | mask;
   else
@@ -115,6 +148,7 @@ void writeBitOutput(unsigned mask, int value) {
     outputShiftedValue = outputShiftedValue_1;
     put74HC595(outputShiftedValue);
   }
+  IO_UNLOCK();
 }
 /**
  * @brief Lit un bit d'entrée spécifiée 

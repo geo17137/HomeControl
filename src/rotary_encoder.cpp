@@ -17,9 +17,10 @@ void IRAM_ATTR readEncoderISR() {
 
 unsigned long pressStartTime;
 
-ICACHE_RAM_ATTR void checkTicks() {
-  button.tick(); // just call tick() to check the state.
-}
+// Le bouton est géré par scrutation
+//ICACHE_RAM_ATTR void checkTicks() {
+  //button.tick(); // just call tick() to check the state.
+//}
 
 // this function will be called when the button was pressed 1 time only.
 void singleClick() {
@@ -61,8 +62,8 @@ void initRotary() {
   // Initialisation du bouton de l'encodeur rotatif
   // C'est OneButton qui gère ce bouton
   // OneButton button(ROTARY_ENCODER_BUTTON_PIN, true);
-  // Gérer le bouton par interruption, si appelé le bouton est géré par scrutation
-  attachInterrupt(digitalPinToInterrupt(ROTARY_ENCODER_BUTTON_PIN), checkTicks, CHANGE);
+  // Le bouton est géré par scrutation
+  //attachInterrupt(digitalPinToInterrupt(ROTARY_ENCODER_BUTTON_PIN), checkTicks, CHANGE);
   button.attachClick(singleClick);
   button.attachDoubleClick(doubleClick);
   // button.attachMultiClick(multiClick);

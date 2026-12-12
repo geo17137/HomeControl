@@ -232,7 +232,7 @@ void localLoop(void) {
 			// Reset message TOPIC_DEFAUT_SUPRESSEUR
 			first = false;
 			// Message vers HA et appli Android
-			mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "off");
+			mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "off");
 		}
 		// Si le surpresseur est autorisé	
 		if (cDlyParam->get(SUPRESSOR_EN)) {
@@ -254,8 +254,6 @@ void localLoop(void) {
 				//   Nota : si les EV sont coupées, la pompe débite dans le surpresseur.
 				//   Voir plan hydraulique			
 				if (isTankFilling || isWatering) {
-					isWatering = false;
-					isTankFilling = false;
 					t_stop(tache_t_tankFilling);
 					t_stop(tache_t_watering);
 					off(O_TRANSFO);
@@ -265,13 +263,15 @@ void localLoop(void) {
 						writeLogs("Arrèt remplissage réservoir");
 					if (isWatering)
 						writeLogs("Arrèt arrosage");
+					isWatering = false;
+					isTankFilling = false;						
 				}
 				lcdSupressorWaitMsg();
 				// Mise à jour dynamique du timeout
-				setDelay(tache_t_surpressorFilling, cvrtic(cDlyParam->get(TIME_SUPRESSOR) * 1000));
+				setDelay(tache_t_surpressorFilling, secToTicks(cDlyParam->get(TIME_SUPRESSOR)));
 				t_start(tache_t_surpressorFilling);
 				// Publier pour HA et appli Android
-				mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "off");
+				mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "off");
 				// Mettre systématiquement la pompe en route  
 				on(O_POMPE);
 
@@ -311,7 +311,7 @@ void localLoop(void) {
 			startSupressorFilling = false;
 			// Interdit une autre tentative
 			startSupressorFilling2 = true;
-			mqttClient.publish(TOPIC_DEFAUT_SUPRESSOR, "off");
+			mqttPublish(TOPIC_DEFAUT_SUPRESSOR, "off");
 		}  		
 	}
 	// Ouverture du contact supresseur (fin remplissage)

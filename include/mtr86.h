@@ -80,4 +80,17 @@ inline TickType_t dlyRestant(TimerHandle_t xTimer) {
 inline uint cvrtic(uint t) {
     return pdMS_TO_TICKS(t);
 }
+
+/*
+  Convertit une durée en secondes (valeur issue d'un fichier de paramètres) en ticks.
+  Un timer FreeRTOS ne peut pas avoir une période nulle : xTimerCreate / xTimerChangePeriod
+  font un assert, donc un reboot en boucle si le fichier est altéré (atoi("xyz") == 0).
+  La valeur est bornée à [1 s, 24 h]. Le calcul se fait directement en ticks
+  (cvrtic(s * 1000) débordait sur 32 bits au-delà de ~71 min).
+*/
+inline TickType_t secToTicks(int seconds) {
+    if (seconds < 1) seconds = 1;
+    if (seconds > 86400) seconds = 86400;
+    return (TickType_t)seconds * configTICK_RATE_HZ;
+}
 #endif

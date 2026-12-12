@@ -9,6 +9,7 @@
 #include "mtr86.h"
 #include "const.h"
 #include "io.h"
+#include "loop_sync.h"
 
 extern boolean isEdge(int nButton);
 extern boolean isWatering;

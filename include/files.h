@@ -18,7 +18,7 @@ class FileLittleFS {
     static boolean exist(const char* name);
     boolean exist();
     String  readFile();
-    void    readFile(char* buffer);
+    size_t  readFile(char* buffer, size_t cap);
     size_t  fileSize();
     void    writeFile(const char * message);
     boolean writeFile(const char *message, const char *mode);
@@ -28,6 +28,9 @@ class FileLittleFS {
     static  void rmFile(const char *fileName);
     static  void mkDir(const char* dirName);
     void    rmFile();
+    // Compteurs d'évènements conservés en NVS (survivent à un formatage de LittleFS)
+    static  uint32_t counter(const char* key);
+    static  void     countEvent(const char* key);
 };
 
 #endif

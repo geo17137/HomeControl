@@ -97,7 +97,7 @@ const int MAX_PAS_PERIODE_DEBIT = (PERIODE_DEBIT / PAS_PERIODE_DEBIT);
 #define INTERVAL_ROTATE_DISPLAY  500
 #define INTERVAL_ROTATARY_SCHEDULE 10
 #define INTERVAL_IR_SEND (15*1000)
-#define INTERVAL_WIFI_TEST (10*60*10000)
+#define INTERVAL_WIFI_TEST (10*60*1000)
 #define INTERVAL_WIFI_STRENG_SEND (30*1000)
 #define INTERVAL_MQTT_CONNECT_TEST (5*1000)
 #ifdef TIME_SIMULATOR
@@ -268,15 +268,15 @@ const int MAX_PAS_PERIODE_DEBIT = (PERIODE_DEBIT / PAS_PERIODE_DEBIT);
 #define TOPIC_PARAM          TOPIC_PREFIX  "homecontrol/param"
 #define TOPIC_DLY_PARAM      TOPIC_PREFIX  "homecontrol/dly_param"
 #define TOPIC_GPIO           TOPIC_PREFIX  "homecontrol/gpio"
-#define TOPIC_DEFAUT_SUPRESSOR             "homecontrol/default_surpressor"
-#define TOPIC_SUPRESSOR_SECURITY           "homecontrol/surpressor_security"
+#define TOPIC_DEFAUT_SUPRESSOR TOPIC_PREFIX "homecontrol/default_surpressor"
+#define TOPIC_SUPRESSOR_SECURITY TOPIC_PREFIX "homecontrol/surpressor_security"
 #define TOPIC_GLOBAL_SCHED   TOPIC_PREFIX  "homecontrol/global_sched" 
 #define TOPIC_DEBUG_VALUE    TOPIC_PREFIX  "homecontrol/debug"
 #define TOPIC_WIFI_STRENG    TOPIC_PREFIX  "homecontrol/wifi_streng"
 #define TOPIC_STATUS_CUISINE TOPIC_PREFIX  "homecontrol/cuisine_status"
-#define TOPIC_STATUS_WATERING TOPIC_PREFIX  "homecontrol/watering_status"
-#define TOPIC_STATUS_VMC                   "homecontrol/vmc_status"
-#define TOPIC_STATUS_PAC                   "homecontrol/pac_status"
+#define TOPIC_STATUS_WATERING TOPIC_PREFIX "homecontrol/watering_status"
+#define TOPIC_STATUS_VMC      TOPIC_PREFIX "homecontrol/vmc_status"
+#define TOPIC_STATUS_PAC      TOPIC_PREFIX "homecontrol/pac_status"
 //-------------Publications pour l'appli circuit2 (carte déportée irrigation) ---
 #define SUB_GPIO0_ACTION     TOPIC_PREFIX  "circuit2/action"
 
