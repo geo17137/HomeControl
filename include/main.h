@@ -20,7 +20,7 @@
 #ifndef MAIN_H
 #define MAIN_H
 
-const char* version = "26.12.12";
+const char* version = "26.12.13";
 
 // Definitions for print modes
 #define WEB_PRINT false
@@ -126,15 +126,15 @@ const char* msgTimer[5] =    {"-Time wattering",
                               "-Quit"};
 
 // Summer time activation message
-// const char* msgSummerTm[1] = {"-Summer time ?"};
+const char* msgSummerTm[1] = {"-Summer time ?"};
 // Correction Antigravity
-const char* msgSummerTm[2] = {"-Summer time ?",
-                              "-Quit"};
+//const char* msgSummerTm[2] = {"-Summer time ?",
+//                              "-Quit"};
 
 // Log setting activation message
-// const char* msgLogSetting[1] = {"-Log setting ?"};
-const char* msgLogSetting[2] = {"-Log setting ?",
-                                "-Quit"};
+const char* msgLogSetting[1] = {"-Log setting ?"};
+//const char* msgLogSetting[2] = {"-Log setting ?",
+//                                "-Quit"};
 
 // Scheduled action messages
 const char* msgScheduledAction[5] ={"-Power cook schedule",
@@ -319,14 +319,7 @@ inline void time_exec_start() {
 }
 #endif
 
-// Inline functions
-/**
- * @brief Initialize OTA updates.
- */
-inline void initOTA() {
-  ArduinoOTA.setHostname(HOSTNAME);
-  ArduinoOTA.begin();
-}
+
 
 /**
  * @brief Compare two C strings.

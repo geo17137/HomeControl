@@ -28,13 +28,6 @@
  * 
  * Global Variables:
  * - isWatering: Boolean indicating if watering is active.
- * - rotary: Integer for rotary encoder values.
- * - msgOk: Constant character pointer for OK message.
- * - unit: Constant character pointer for unit string.
- * - Push_to_validate: Constant character pointer for "Push to validate" message.
- * - Dbl_Push_to_validate: Constant character pointer for "Dbl Push to validate" message.
- * - Push_to_Quit: Constant character pointer for "Push to Quit" message.
- * - Select_function: Constant character pointer for "Select function" message.
  * - msgRotary: Array of constant character pointers for rotary messages.
  * - msgSetOutput: Array of constant character pointers for set output messages.
  * - msgOnOff: Array of constant character pointers for on/off messages.
@@ -84,7 +77,6 @@
  * - apply: Apply function.
  * - loopTic: Loop tic function with a function pointer parameter.
  * - loopTic2: Second loop tic function with a function pointer parameter.
- * - _ioDisplayAndValidateDlyParam: IO display and validate delay parameters function.
  * - buttonFuncParam: Button function for parameters.
  * - setEncoder: Set encoder value function.
  * - loopProg: Loop program function.
@@ -136,37 +128,32 @@
 
 // Butées temporelles 
 // Temps en secondes
-#define MaxTimeOutWaterring 60*60  
-#define MinTimeOutWaterring 10*60
+#define MaxTimeOutWaterring (60*60)  
+#define MinTimeOutWaterring (10*60)
 #define MaxTimeTankFilling  200
 #define MinTimeTankFilling  100
-#define MaxTimeOutWaterringEV_Est 20*60
-#define MinTimeOutWaterringEV_Est  5*60
+#define MaxTimeOutWaterringEV_Est (20*60)
+#define MinTimeOutWaterringEV_Est (5*60)
 #define MaxTimeOutSupressor  100
 #define MinTimeOutSupressor  50
 
 extern boolean isWatering;
-// Un entier suffit pour contenir les valeurs
-// obtenues par l'encodeur
-static int rotary;
-static const char* msgOk;
-static const char* unit = "";
+// Les variables internes (rotary, msgOk, unit, textes d'invite) sont désormais
+// définies dans loop_prog.cpp : static dans un en-tête, chaque unité de compilation
+// en recevait une copie distincte.
 
-// Messages dans loop_prog
-static const char* Push_to_validate = "Push to validate";
-static const char* Dbl_Push_to_validate = "Dbl Push to validate";
-static const char* Push_to_Quit = "Push to Quit";
-static const char* Select_function = "Select function";
-
+// Messages des menus (définis dans main.h)
 extern const char* msgRotary[7];
 extern const char* msgSetOutput[7];
 extern const char* msgOnOff[2];
 extern const char* msgTimer[5];
 extern const char* msgYesNo[2];
-extern const char* msgSummerTm[2];
-extern const char* msgLogSetting[2];
+extern const char* msgSummerTm[1];
+extern const char* msgLogSetting[1];
+
 extern const char* msgScheduledAction[5];
 extern const char* MSG_OK;
+
 
 extern FileLittleFS* fileDlyParam;
 extern FileLittleFS* filePersistantParam;
@@ -192,17 +179,16 @@ extern void startWatering(int timeout);
 extern void stopWatering(void);
 extern void startTankFilling(void);
 extern void stopTankFilling(void);
+extern void localLoop(void);
+extern void setVmc(int cmd);
+extern void printMqttDebugValue(const char* value);
 extern void onVanneEst(void);
 extern void offVanneEst(void);
 extern void startPac(void);
 extern void stopPac(void);
-extern void localLoop(void);
-extern void setVmc(int cmd);
-extern void printMqttDebugValue(const char* value);
 extern TACHE_T tache_t_watering;
 extern TACHE_T tache_t_monoPacOff;
 extern TACHE_T tache_t_monoPacOn;
-extern TACHE_T tache_t_watering;
 extern TACHE_T tache_t_tankFilling;
 extern TACHE_T tache_t_surpressorFilling;
 extern TACHE_T tache_t_cmdEvEst;
@@ -216,7 +202,6 @@ extern void setBoundaries(int min, int max);
 void apply();
 void loopTic(void (*func)());
 void loopTic2(void (*func)());
-void _ioDisplayAndValidateDlyParam();
 void buttonFuncParam();
 void setEncoder(int val);
 void loopProg();
@@ -308,6 +293,6 @@ inline const char* gpioSRead(int gpio) {
  * @return unsigned 
  */
 inline unsigned ugpioSRead(int gpio) {
-  return digital_read(O_TRANSFO) + digital_read(gpio) == 0 ? 1 : 0;
+  return (digital_read(O_TRANSFO) + digital_read(gpio)) == 0 ? 1 : 0;
 }
 #endif

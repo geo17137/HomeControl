@@ -208,6 +208,11 @@
  * - Concurrence : file de messages vers loop() pour MQTT/Alexa/timers,
  *   verrous sur les E/S (74HC595/165) et sur LittleFS
  * - IHM locale : bouton lu par scrutation (plus d'ISR OneButton)
+ *  @version 2026.12.13
+ * - IHM locale : menus pilotés par tables, 
+ *   correction du menu heure d'été (indice hors tableau),
+ *   de l'unité et de la validation des durées, de l'arrosage agrumes local,
+ *   et suppression des écritures flash inutiles
  */
 
 #include "main.h"
@@ -266,6 +271,15 @@ void print(const char* msg, boolean local) {
 #endif
 }
 #endif
+
+// Inline functions
+/**
+ * @brief Initialize OTA updates.
+ */
+inline void initOTA() {
+  ArduinoOTA.setHostname(HOSTNAME);
+  ArduinoOTA.begin();
+}
 
 /**
  *@brief 
@@ -1284,6 +1298,7 @@ void monoSurpressorSecurity(TimerHandle_t xTimer) {
  * 
  */
 void onVanneEst() {
+  on(O_TRANSFO);
   on(O_TRANSFO);
   t_start(tache_t_monoDebit);
   // Logique inversée, utilisé pour signaler commande vanne EST
