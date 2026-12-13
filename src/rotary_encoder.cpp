@@ -3,7 +3,6 @@
 /*
   Gestion de codeur rotatif et de son bouton poussoir
 */
-
 void rotary_loop() {
   // dont print anything unless value changed
   if (rotaryEncoder.encoderChanged()) {
@@ -25,14 +24,12 @@ unsigned long pressStartTime;
 // this function will be called when the button was pressed 1 time only.
 void singleClick() {
   // Serial.println("singleClick() detected.");
-  // Fonction ISR : doit appeler des fonctions à exécution très courte
   onSingleClick();
 } 
 
 // this function will be called when the button was pressed 2 times in a short timeframe.
 void doubleClick() {
   // Serial.println("doubleClick() detected.");
-  // on_doubleClick();
   onDoubleClick();
 } // doubleClick
 
@@ -72,10 +69,26 @@ void initRotary() {
   // button.attachLongPressStop(pressStop);
 }
 
+/**
+ * @brief Sets the boundaries for the rotary encoder values.
+ * 
+ * This function configures the minimum and maximum values for the rotary encoder.
+ * The values will wrap around if the encoder is rotated beyond these boundaries.
+ * 
+ * @param min The minimum value for the encoder.
+ * @param max The maximum value for the encoder.
+ */
 void setBoundaries(int min,int max) {
   rotaryEncoder.setBoundaries(min,max,true);
 }
-
+/**
+ * @brief Sets the current value of the rotary encoder.
+ * 
+ * This function allows you to set the current position of the rotary encoder to a specific value.
+ * It is useful for initializing the encoder to a known state or resetting it during operation.
+ * 
+ * @param val The value to set the encoder to.
+ */
 void setEncoder(int val) {
   rotaryEncoder.setEncoderValue(val);
 }

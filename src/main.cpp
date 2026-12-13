@@ -439,7 +439,7 @@ static void quarantineFile(const char* name) {
  * @brief Récupère les paramètres des actions programmées et mémorisés 
  *        dans la mémoire flash.
  *        Instancie cParam de classe Param.
- * @param force : initialise avec les valeurs par défaut.
+ * @param force : initialise avec les valeurs par défaut si true.
  * @return FileLittleFS* pointeur vers les fonctions fichiers
  *         de manipulation des paramètres 
  */
@@ -489,7 +489,7 @@ FileLittleFS* initDlyParam(boolean force) {
  * @brief Récupère les paramètres de persistance mémorisés 
  *        dans la mémoire flash.
  *        Instancie cPersistantParam de classe SimpleParam ces paramètres.
- * @param force : initialise avec les valeurs par défaut
+ * @param force : initialise avec les valeurs par défaut si true
  * @return FileLittleFS* pointeur vers les fonctions fichiers de manipulation
  *         des éléments de persistance.
  */
@@ -513,7 +513,7 @@ FileLittleFS* initPersitantFileDevice(boolean force) {
  * @brief Récupère les paramètres de d'autorisation de programmation mémorisés 
  *        dans la mémoire flash.
  *        Instancie cGlobalScheduledParam de classe SimpleParam ces paramètres.
- * @param force : initialise avec les valeurs par défaut
+ * @param force : initialise avec les valeurs par défaut si true
  * @return FileLittleFS* pointeur vers les fonctions fichiers de manipulation
  *         des éléments de persistance.
  */
@@ -551,7 +551,7 @@ FileLittleFS* initGlobalScheduledParam(boolean force) {
 
 /**
  * @brief Instancie fileLogs.
- * @param force : initialise avec les valeurs par défaut
+ * @param force : initialise avec les valeurs par défaut si true
  * @return fileLogs*
  */
 FileLittleFS* initLogs(boolean force) {
@@ -567,10 +567,11 @@ FileLittleFS* initLogs(boolean force) {
  * @brief 
  *  La fonction initTime() initialise l'heure en utilisant soit l'heure NTP
  *  si une connexion Wi-Fi est disponible, soit la date stockée dans un fichier
- *  en cas d'absence de connexion. Elle configure une instance de ESP32Time 
+ *  en cas d'absence de connexion . Elle configure une instance de ESP32Time 
  *  avec les paramètres d'heure d'été et met à jour l'horloge interne en fonction
  *  des données obtenues.
  */
+
 void initTime(boolean wifiConnected) {
   static long gmtOffset_sec = 0, daylightOffset_sec;
   rtc = new ESP32Time(cDlyParam->get(SUMMER_TIME) * 3600);
@@ -1809,8 +1810,7 @@ void loop() {
 
 #ifdef EXEC_TIME_MEASURE
   time_exec_start();
-#endif
- 
+#endif 
   ArduinoOTA.handle();
   bootGuardLoopOk();
 #ifdef IO_TEST
@@ -1894,7 +1894,7 @@ void loop() {
     
     // Ancienne méthode de scrutation des ports E/S,
     // plus couteuse en temps de calcul que la méthode basée sur un flag ioChange 
-    //mis à true dans les fonctions on(port) et off(port)
+    // mis à true dans les fonctions on(port) et off(port)
     
     // testPortIO_0() calcule la somme des bits IO en 
     // tenant compte de leur poids (plus utilisé)
@@ -1966,10 +1966,6 @@ void loop() {
       lcdPrintRssi(&rssi_buffer[5]);
     }
   }  
-  
-  // Suspend pour 5s, ne pas utiliser ici
-  // esp_sleep_enable_timer_wakeup(5000000); // 5 seconds
-  // esp_light_sleep_start();
 #ifdef EXEC_TIME_MEASURE
   time_exec_stop();
 #endif
@@ -2164,7 +2160,7 @@ void PubSubCallback(char* topic, byte* payload, unsigned int length) {
     // 1 = arret
     if (cmd) {
       stopPac();
-      // Mettre à jour l'affichage sur l'appli
+      // Force la mise à jour de l'affichage sur l'appli (envoi du message "Arret en cours")
       ioChange = true;
 #ifdef PERSISTANT_PAC
       cPersistantParam->set(PAC, 0);

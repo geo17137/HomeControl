@@ -317,7 +317,9 @@ char* readPortIo_O() {
 
 /**
  * @brief Utilisé pour détecter les changements d'état sur les ports de sortie
- *        afin de déclencher l'affichage. Plus utilisé
+ *        afin de déclencher l'affichage. Plus utilisé. 
+ *        Le changement d'état est maintenant signalé par la variable globale ioChange mise à true
+ *        dans les fonctions on(port) et off(port).
  * @return unsigned 
  */
 /*

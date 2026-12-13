@@ -104,7 +104,7 @@
  * - buttonFuncLevel2_5_2: Button function for level 2.5.2.
  * - buttonFuncLevel2_5_3: Button function for level 2.5.3.
  * - buttonFuncLevel2_5_4: Button function for level 2.5.4.
- * - encoderSetTimeWattering: Set time for watering using encoder.
+
  * 
  * Inline Functions:
  * - n0gpioRead: Read GPIO value as a string ("1" or "0").
@@ -134,7 +134,7 @@
 #define MinTimeTankFilling  100
 #define MaxTimeOutWaterringEV_Est (20*60)
 #define MinTimeOutWaterringEV_Est (5*60)
-#define MaxTimeOutSupressor  100
+#define MaxTimeOutSupressor  200
 #define MinTimeOutSupressor  50
 
 extern boolean isWatering;
@@ -204,7 +204,6 @@ void loopTic(void (*func)());
 void loopTic2(void (*func)());
 void buttonFuncParam();
 void setEncoder(int val);
-void loopProg();
 void buttonFuncLevel1_1();
 void buttonFuncLevel1_2();
 void buttonFuncLevel1_3();
@@ -234,9 +233,6 @@ void buttonFuncLevel2_5_1();
 void buttonFuncLevel2_5_2();
 void buttonFuncLevel2_5_3();
 void buttonFuncLevel2_5_4();
-
-
-void encoderSetTimeWattering();
 
 /**
  * @brief Valeur port gpio sous forme de chaine 
