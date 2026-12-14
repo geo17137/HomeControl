@@ -3,7 +3,7 @@
 
 //#define IO_TEST
 #define ALEXA
-//#define PRODUCT_DEVICE
+#define PRODUCT_DEVICE
 #define ES32A08
 #define ENABLE_WATCHDOG
 #ifdef  PRODUCT_DEVICE
@@ -68,7 +68,7 @@
 // Délai COUPURE ECLAIRAGE LCD (s)
 #define DLY_BACK_LIGHT 10
 // Délai COUPURE ECLAIRAGE LCD panneau electrique ouvert (s)
-#define DLY_BACK_LIGHT2 180
+#define DLY_BACK_LIGHT2 60
 // Délai reprise affichage par défaut (s)
 #define DLY_DEFAULT_SCREEN (6*60)
 // Délai de coupure circuit2 (s)

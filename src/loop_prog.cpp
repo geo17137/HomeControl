@@ -11,8 +11,12 @@
  * - Arrosage agrumes local : durée du monostable relue, arrêt par offVanneEst() (arrête monoDebit).
  * - Heure d'été/hiver : ni écriture ni redémarrage si la valeur ne change pas.
  * - Menus à tables (menuTask), modèles logSet / schedSet, variables internes sorties de l'en-tête.
+ *   Les six menus à switch sont devenus des tables, avec un static_assert qui vérifie leur taille / messages.
+ *   Les 10 fonctions de programmation et les 2 de log sont devenues deux modèles (templates).
  * - Plus d'interruption sur le bouton (rotary_encoder.cpp) : les clics sont traités dans loop, par button.tick().
- * 
+ * - Les variables statiques de l'en-tête (une copie par fichier) sont passées dans le .cpp, et les macros sont parenthésées.
+ 
+ * Description:
  * This file contains the implementation of the main loop program for the ESP32 Home Control Display.
  * It includes functions for handling the local human-machine interface (HMI) using a 20x4 LCD display
  * with an I2C interface and a rotary encoder with a vertical axis that has an on/off contact for single
@@ -361,7 +365,7 @@ char* readPortIo_I() {
  * - Bit 0: State of I_ARROSAGE
  * - Bit 1: State of I_IRRIGATION
  * - Bit 2: State of I_SURPRESSEUR
- *
+ * Plus utilisé. Le changement d'état est maintenant signalé par la variable globale ioChange mise à true
  * @return An unsigned integer representing the combined state of the three GPIO pins.
  */
 /*
@@ -371,7 +375,7 @@ unsigned testPortIO_I() {
 */
 
 /**
- * @brief Relance la temporisation de retour à l'affichage par défaut (appelé à chaque clic,
+ * @brief Relance la temporisation de retour à l'affichage par défaut (delay DLY_DEFAULT_SCREEN) (appelé à chaque clic,
  *        donc depuis la tâche loop : le bouton n'est plus lu par interruption).
  */
 inline void resetDlyDefaultDisplay() {
@@ -425,13 +429,9 @@ void _stopWatering() {
 }
 
 void _startIrrigation() {
-  // onLoopTic = nullFunc;
-  // display = nullFunc;
   // Serial.println("Start irrigation");
   commun2_1();
   startTankFilling();
-  // msgOk = "Set";
-  // onLoopTic = buttonFuncParam;
 }
 
 void _stopIrrigation() {
@@ -488,7 +488,7 @@ void _stopPowerPac() {
 }
 
 //----------------------------------------------------------------------
-// Retour à l'affichage par défaut 
+// Retour à l'affichage par défaut avec temporisation coupure éclairage LCD
 //----------------------------------------------------------------------
 void _ioDisplay() {
   onLoopTic = nullFunc;
@@ -496,6 +496,7 @@ void _ioDisplay() {
   onRotary = nullFunc;
   ioDisplay();
   display = ioDisplay;
+  t_start(tache_t_backLight2);
 }
 
 void reboot() {

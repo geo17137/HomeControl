@@ -215,7 +215,7 @@ void loopTic2(void (*func)());
 void _ioDisplayAndValidateDlyParam();
 void buttonFuncParam();
 void setEncoder(int val);
-void loopProg();
+//void loopProg();
 void buttonFuncLevel1_1();
 void buttonFuncLevel1_2();
 void buttonFuncLevel1_3();
