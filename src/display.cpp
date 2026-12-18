@@ -134,6 +134,7 @@ void displayPrint1(const char* output, const char* input, const char* msg) {
   lcdPrintString(msg, 3, 0, true);
   lcdPrintString(input, 0, 1, true);
   lcdPrintRssi(&rssi_buffer[5]);
-  funcToCall = buttonFuncLevel0;
-  onSingleClick = loopTicParam;
+  // Les clics de la page par défaut : le simple ouvre le menu, le double ne fait rien
+  onSingleClick = buttonFuncLevel0;
+  onDoubleClick = nullFunc;
 }

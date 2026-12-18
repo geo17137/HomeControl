@@ -22,14 +22,19 @@ unsigned long pressStartTime;
 //}
 
 // this function will be called when the button was pressed 1 time only.
+// Appelée par button.tick() depuis loop (pas d'ISR) : la fonction affectée à onSingleClick
+// peut donc afficher sur le LCD, commander les relais et écrire en flash.
 void singleClick() {
   // Serial.println("singleClick() detected.");
+  resetDlyDefaultDisplay();
   onSingleClick();
 } 
 
 // this function will be called when the button was pressed 2 times in a short timeframe.
+// Même contexte que singleClick (loop).
 void doubleClick() {
   // Serial.println("doubleClick() detected.");
+  resetDlyDefaultDisplay();
   onDoubleClick();
 } // doubleClick
 

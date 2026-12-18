@@ -20,7 +20,7 @@
 #ifndef MAIN_H
 #define MAIN_H
 
-const char* version = "26.12.13";
+const char* version = "26.12.16";
 
 // Definitions for print modes
 #define WEB_PRINT false
@@ -196,10 +196,6 @@ void (*display)();
 void (*onSingleClick)();
 void (*onDoubleClick)();
 void (*onRotary)();
-void (*onLoopTic)();
-void (*onLoopTic2)();
-void (*funcToCall)();
-void (*funcToCall2)();
 
 // Pointers to dynamically allocated classes
 static FileLittleFS* fileParam;

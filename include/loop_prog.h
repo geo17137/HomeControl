@@ -50,11 +50,7 @@
  * - onSingleClick: Function pointer for single click handler.
  * - onDoubleClick: Function pointer for double click handler.
  * - onRotary: Function pointer for rotary handler.
- * - onLoopTic: Function pointer for loop tic handler.
- * - onLoopTic2: Function pointer for second loop tic handler.
- * - funcToCall: Function pointer for a function to call.
- * - ioDisplay: Function pointer for IO display function.
- * - funcToCall2: Function pointer for a second function to call.
+ * - ioDisplay: Function to display the default IO screen.
  * - startWatering: Function to start watering with a timeout.
  * - stopWatering: Function to stop watering.
  * - startTankFilling: Function to start tank filling.
@@ -75,9 +71,6 @@
  * 
  * Function Declarations:
  * - apply: Apply function.
- * - loopTic: Loop tic function with a function pointer parameter.
- * - loopTic2: Second loop tic function with a function pointer parameter.
- * - buttonFuncParam: Button function for parameters.
  * - setEncoder: Set encoder value function.
  * - loopProg: Loop program function.
  * - buttonFuncLevel1_1: Button function for level 1.1.
@@ -170,11 +163,7 @@ extern void (*display)();
 extern void (*onSingleClick)();
 extern void (*onDoubleClick)();
 extern void (*onRotary)();
-extern void (*onLoopTic)();
-extern void (*onLoopTic2)();
-extern void (*funcToCall)();
 extern void ioDisplay();
-extern void (*funcToCall2)();
 extern void startWatering(int timeout);
 extern void stopWatering(void);
 extern void startTankFilling(void);
@@ -200,9 +189,6 @@ extern TACHE_T tache_t_backLight2;
 extern void setBoundaries(int min, int max);
 
 void apply();
-void loopTic(void (*func)());
-void loopTic2(void (*func)());
-void buttonFuncParam();
 void setEncoder(int val);
 void buttonFuncLevel1_1();
 void buttonFuncLevel1_2();

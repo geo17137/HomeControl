@@ -35,6 +35,7 @@ void doubleClick();
 //void on_singleClick();
 //void on_doubleClick();
 void on_rotary(long value);
+void resetDlyDefaultDisplay();
 void setBoundaries(int min, int max);
 void setEncoder(int val);
 #endif

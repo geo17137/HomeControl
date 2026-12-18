@@ -15,7 +15,7 @@
 #endif
 #else
 #define TOPIC_PREFIX "_"
-#define FORCE_DISPLAY
+//#define FORCE_DISPLAY
 #ifdef ES32A08
 #define I2C_ADR  PCF8574_ADDR_A21_A11_A01
 #else

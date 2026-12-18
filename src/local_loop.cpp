@@ -358,6 +358,7 @@ void localLoop(void) {
 		erreurSupresseurEvent = true;
 		lcdSupressorFaultMsg();
 		onSingleClick = reArm;
+		onDoubleClick = nullFunc;   // un double clic ne doit pas rejouer l'action d'une page de menu restée affichée
 		writeLogs("Erreur surpresseur");
 	}
 	if (erreurPompe) {
@@ -366,6 +367,7 @@ void localLoop(void) {
 		erreurPompEvent = true;
 		lcdPumpFault();
 		onSingleClick = lcdReboot;
+		onDoubleClick = nullFunc;   // un double clic ne doit pas rejouer l'action d'une page de menu restée affichée
 		writeLogs("Erreur pompe");
 	}
 	logsUpdate();

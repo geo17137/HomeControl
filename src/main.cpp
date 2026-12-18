@@ -213,8 +213,9 @@
  *   correction du menu heure d'été (indice hors tableau),
  *   de l'unité et de la validation des durées, de l'arrosage agrumes local,
  *   et suppression des écritures flash inutiles
+ *  @version 2026.12.18
+ *   date transmise à ESP32Time::setTime() que si plausible
  */
-
 #include "main.h"
 #include "io.h"
 #include <esp_system.h>
@@ -564,34 +565,62 @@ FileLittleFS* initLogs(boolean force) {
 }
 
 /**
- * @brief 
+ * @brief
  *  La fonction initTime() initialise l'heure en utilisant soit l'heure NTP
- *  si une connexion Wi-Fi est disponible, soit la date stockée dans un fichier
- *  en cas d'absence de connexion . Elle configure une instance de ESP32Time 
- *  avec les paramètres d'heure d'été et met à jour l'horloge interne en fonction
- *  des données obtenues.
+ *  si une connexion Wi-Fi est disponible, soit l'heure conservée par l'horloge interne
+ *  de l'ESP32 au reboot. Elle configure une instance de ESP32Time avec les paramètres
+ *  d'heure d'été et met à jour l'horloge interne en fonction des données obtenues.
+ *
+ *  Une date n'est transmise à ESP32Time::setTime() que si elle est plausible.
+ *  Au-delà du 31/12/2035 (2082758399), ESP32Time passe en mode "overflow" : getYear(),
+ *  getDateTime()... ajoutent alors 64 ans + 2 ans à l'heure système (2026 devient 2092),
+ *  et ce mode n'est quitté que par un setTime() suivant. Une heure système erronée
+ *  peut le déclencher (par ex. une réponse NTP avec horodatage nul, lue comme 2036 par
+ *  lwIP, puis conservée au reboot par l'horloge interne) : getLocalTime() accepte toute
+ *  date postérieure à 2016, donc aussi 2036.
  */
+static const time_t EPOCH_MIN = 1735689600;   // 01/01/2025 00:00:00 UTC
+static const time_t EPOCH_MAX = 2082758399;   // limite d'ESP32Time : 31/12/2035 23:59:59 UTC
+#define NTP_ATTEMPTS 3                        // nombre d'essais NTP au démarrage
+#define NTP_WAIT_MS 5000                      // durée d'attente de chaque essai
+
+static bool epochPlausible(time_t t) {
+  return t >= EPOCH_MIN && t <= EPOCH_MAX;
+}
+
+// Transmet l'heure système à ESP32Time si elle est plausible (false sinon).
+// Un setTime() avec une époque valide remet aussi à zéro le mode "overflow" d'ESP32Time.
+static bool syncRtcFromSystem() {
+  time_t now = time(nullptr);
+  if (!epochPlausible(now))
+    return false;
+  rtc->setTime((unsigned long)now);
+  return true;
+}
 
 void initTime(boolean wifiConnected) {
-  static long gmtOffset_sec = 0, daylightOffset_sec;
+  static const long gmtOffset_sec = 0, daylightOffset_sec = 0;
   rtc = new ESP32Time(cDlyParam->get(SUMMER_TIME) * 3600);
+  // Heure conservée par l'horloge interne au reboot (si elle est plausible)
+  bool ok = syncRtcFromSystem();
   if (wifiConnected) {
     configTime(gmtOffset_sec, daylightOffset_sec, "pool.ntp.org");
-    struct tm timeinfo;
-    if (getLocalTime(&timeinfo)) {
-      rtc->setTimeStruct(timeinfo);    
+    // Sans heure plausible, on attend la réponse NTP ; chaque nouvel essai relance SNTP
+    for (int attempt = 0; !ok && attempt < NTP_ATTEMPTS; attempt++) {
+      if (attempt > 0)
+        configTime(gmtOffset_sec, daylightOffset_sec, "pool.ntp.org");
+      for (uint32_t t0 = millis(); !ok && millis() - t0 < NTP_WAIT_MS; ) {
+        delay(100);
+        ok = syncRtcFromSystem();
+      }
     }
-    // strcpy(date, getDate());
-    // fileDateParam->writeFile(date, "w");
-    // fileDateParam->close();
   }
-  // Le module RTC conserve l'heure après reboot 
-  // else {
-    // Serial.println(rtc->getDateTime());
-    // Si pas de connexion wifi, initialiser avec la date du fichier
-    //  strcpy(date, fileDateParam->readFile().c_str());  
-    //  setDate(date);
-  // }
+  if (!ok) {
+    // Aucune heure fiable : date plausible par défaut (efface aussi un éventuel mode overflow).
+    // La prochaine synchronisation NTP corrigera l'heure système.
+    Serial.println("Heure non synchronisée");
+    rtc->setTime((unsigned long)EPOCH_MIN);
+  }
 }
 
 const char* getDate() {
@@ -874,8 +903,6 @@ void setup() {
   // Désactiver toutes les actions tant que pas initialisé
   onRotary = nullFunc;
   onDoubleClick = nullFunc;
-  onLoopTic = nullFunc;
-  onLoopTic2 = nullFunc;
   display = nullFunc;
   
   Serial.begin(115200);
@@ -1936,10 +1963,8 @@ void loop() {
   if (millis() - tpsRotary > INTERVAL_ROTATARY_SCHEDULE) {
     tpsRotary = millis();
     rotary_loop();
+    // Les callbacks de clic (singleClick / doubleClick, rotary_encoder.cpp) sont appelés par button.tick()
     button.tick();
-    // Pointeurs de fonctions mis à jour en fonction des actions à exécuter
-    onLoopTic();
-    onLoopTic2();
   }
 
   // Envoi toutes les 15s d'une commande IR off sur la PAC si cycle d'arrèt

@@ -18,16 +18,12 @@ extern boolean bootDisplayOff;
 extern LiquidCrystal_I2C lcd;
 // extern const char* lines[4];
 extern void (*onSingleClick)();
+extern void (*onDoubleClick)();
 extern void buttonFuncLevel0();
-extern void (*funcToCall)();
-extern void (*funcToCall2)();
-extern void loopTicParam();
+extern void nullFunc();
 extern char* readPortIo_O();
 extern char* readPortIo_I();
 extern void printMqttDebugValue(const char* value);
-
-// extern void loopTic(void (*func)());
-// extern void loopTic2(void (*func)());
 
 extern TACHE_T tache_t_backLight;
 extern TACHE_T tache_t_defaultDisplay;

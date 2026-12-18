@@ -6,19 +6,28 @@
  * - Menu "Daylight timeOffset" : rotary prenait la valeur 2 (msgOnOff[2], hors tableau) en hiver ;
  *   indice ramené à 0/1, et valeurs de fichier hors plage ramenées à 0/1 dans prepareOnOff.
  * - Réglage des durées : unité connue avant le premier affichage, double clic immédiat = validation
- *   (et non plus sortie), valeur du fichier ramenée dans les butées, double clic traité hors
- *   contexte du bouton, plus d'écriture flash en quittant sans changement.
+ *   (et non plus sortie), valeur du fichier ramenée dans les butées, plus d'écriture flash en
+ *   quittant sans changement.
  * - Arrosage agrumes local : durée du monostable relue, arrêt par offVanneEst() (arrête monoDebit).
  * - Heure d'été/hiver : ni écriture ni redémarrage si la valeur ne change pas.
  * - Menus à tables (menuTask), modèles logSet / schedSet, variables internes sorties de l'en-tête.
  *   Les six menus à switch sont devenus des tables, avec un static_assert qui vérifie leur taille / messages.
  *   Les 10 fonctions de programmation et les 2 de log sont devenues deux modèles (templates).
  * - Plus d'interruption sur le bouton (rotary_encoder.cpp) : les clics sont traités dans loop, par button.tick().
+ *   L'absence d'interruption permet d'utiliser l'afficheur LCD directement dans les fonctions de clic.
+ * - Plus de crochets dans loop() (onLoopTic, onLoopTic2, funcToCall, funcToCall2, loopTic, loopTic2,
+ *   loopTicParam, loopTicParam2, buttonFuncParam, myFunctionPtr) : ils n'avaient de raison d'être que pour
+ *   sortir du contexte ISR du bouton. Les clics exécutent maintenant directement l'action (LCD, relais, flash).
+ *   Les pages On/Off et de réglage des durées gardent leurs actions dans des variables statiques
+ *   (pageOn, pageOff, pageSet) lues par doubleClickOnOff / doubleClickSet.
+ * - Le double clic est remis à nullFunc par l'affichage par défaut (displayPrint1) : hors pages On/Off
+ *   et de réglage, il ne fait plus rien (il pouvait rejouer une action périmée).
+ *
  * - Les variables statiques de l'en-tête (une copie par fichier) sont passées dans le .cpp, et les macros sont parenthésées.
- 
+ *
  * Description:
- * This file contains the implementation of the main loop program for the ESP32 Home Control Display.
- * It includes functions for handling the local human-machine interface (HMI) using a 20x4 LCD display
+ * This file contains the implementation of the local human-machine interface (HMI) of the ESP32 Home
+ * Control Display. It includes functions for handling the HMI using a 20x4 LCD display
  * with an I2C interface and a rotary encoder with a vertical axis that has an on/off contact for single
  * and double click commands. The clicks are detected by polling: loop() calls button.tick() every
  * INTERVAL_ROTATARY_SCHEDULE ms (there is no interrupt on the button any more, see rotary_encoder.cpp).
@@ -28,94 +37,50 @@
  * 
  * General Remarks:
  * - Each rotation of the rotary button calls the function pointed to by the onRotary function pointer.
- * - Each press on the axis of the button calls the functions pointed to by onSingleClick and onDoubleClick
- *   function pointers.
- * - Functions called by the onRotary function pointer are outside the ISR context.
- * - Functions called by the onSingleClick and onDoubleClick function pointers are called by button.tick(),
- *   i.e. from loop() (task context, not ISR).
- * 
+ * - Each press on the axis of the button calls the function pointed to by onSingleClick or onDoubleClick.
+ * - Everything runs in the loop() task, never in an ISR: onRotary is called by rotary_loop() (through
+ *   on_rotary), onSingleClick and onDoubleClick by button.tick() (through the singleClick() and
+ *   doubleClick() callbacks of rotary_encoder.cpp, which first restart the delay of return to the default
+ *   display).
+ *
  * Displaying Operations and States on the LCD:
- * - Displaying on the LCD screen must be done outside the ISR context due to the I2C protocol used for
- *   communication with the screen interface.
- * - The click callbacks used to run in an ISR, which prohibited using the LCD in them; this was circumvented
- *   by a context switch (see below). The mechanism is kept: the action now runs at the next hook call, right
- *   after button.tick() in the same loop() pass.
- * 
+ * - The LCD is driven through I2C, which is forbidden in an ISR. As nothing here runs in an ISR any more,
+ *   the click functions draw on the LCD, switch the relays and write the flash directly.
+ *
  * Choosing Operations to Execute Displayed on the LCD:
  * - Operations are chosen by a rotary encoder.
  * - Each rotation (change in encoder value) calls the on_rotary function with the encoded value within
  *   the range set by setBoundaries(min, max).
  * - This value is stored in a global variable rotary, and the display is updated via a function called
  *   by the onRotary function pointer initialized to the function to execute.
- * - The execution context is outside the ISR (part of the loop).
- * 
+ *
  * Triggering Operations to Execute:
- * - Operations are triggered by pressing the rotary button.
- * - Two types of presses are considered: single click and double click.
- * - Depending on the type of press, the functions pointed to by onSingleClick or onDoubleClick are called.
- * - These functions are called by button.tick() from loop(). They must stay short and only prepare the work:
- *   the action itself (LCD, relays, flash) is run by the hooks of loop(), as follows:
- *   - The called functions initialize function pointers to the task to execute, then set up a hook called
- *     in the loop.
- *   - This hook calls the desired function(s) via the function pointers initialized by the click callback.
- * 
- * Example:
- * - The function pointer onDoubleClick receives the function to call on a double click as a parameter.
- * - onDoubleClick = loopTicParam; // loopTicParam() will be called on doubleClick
- * 
- * - Declaration of the function pointer used by loopTicParam:
- *   void (*funcToCall)();
- * 
- * - Called by onDoubleClick:
- *   void loopTicParam() {
- *     resetDlyDefaultDisplay();
- *     loopTic(funcToCall);
- *   }
- * 
- * - loopTic only stores the function pointer in the hook: onLoopTic = function
- * - A second hook exists (onLoopTic2, loopTicParam2, funcToCall2) so that a single click and a
- *   double click can each run their own function (see encoderOutputTask2 and encoderSetTime).
- * - Hook discipline: a function run by onLoopTic must reset onLoopTic itself (usually through
- *   buttonFuncParam -> encoderXxx which starts with onLoopTic = nullFunc); onLoopTic2 is only
- *   cleared by _ioDisplay, so the function bound to a hook-2 click must end with _ioDisplay.
- * 
- * Example:
- * - funcToCall = myFunc;
- * - onDoubleClick = loopTicParam;
- * - doubleClick on the rotary button
- * - loopTicParam() -> loopTic(func) => sets up the hook
- * - In the loop:
- *   void loop {
- *     ...
- *     onLoopTic(); // calls myFunc
- *     ...
- *   }
- * 
- * - Once used, the hook is nullified by pointing onLoopTic to an empty function:
- *   onLoopTic = nullFunc;
- * 
- *   void nullFunc() {
- *   }
- * 
+ * - Operations are triggered by pressing the rotary button: single click or double click (OneButton reports
+ *   a single click after the double click window, about 400 ms, and a double click only once).
+ * - The page being displayed installs the functions of its clicks when it draws itself:
+ *   - list pages (menuTask, encoderLevel0Task): onSingleClick = function of the selected entry, the double
+ *     click does nothing (onDoubleClick = nullFunc, set by displayPrint1);
+ *   - On/Off pages (prepareOnOff, encoderOutputTask2): single click = quit (_ioDisplay), double click =
+ *     doubleClickOnOff, which runs pageOn() or pageOff() according to rotary, then redraws the page with MSG_OK;
+ *   - duration pages (prepareTimerSet, encoderSetTime): single click = quit (_ioDisplay), double click =
+ *     doubleClickSet, which runs pageSet() (setParamXxx: store in flash) then redraws the page with MSG_OK.
+ * - pageOn, pageOff and pageSet are static variables set by prepareOnOff and prepareTimerSet.
+ *
  * Note:
- * - To execute various functions (with parameter passing) on the same onRotary function call,
- *   the same mechanism is used without requiring a hook in the loop [onRotary is outside ISR].
- * - It is sufficient to point onRotary to different functions as needed.
- * 
+ * - To execute various functions on the same onRotary call, it is sufficient to point onRotary to
+ *   different functions as needed.
+ *
  * Functions:
- * - nullFunc: Used to nullify hooks in the loop.
+ * - nullFunc: Empty function (default value of the click / rotary function pointers).
  * - readPortIo_O: Concatenates output ports into a string for display on the first line of the LCD.
  * - readPortIo_I: Reads the status of three GPIO inputs and formats them into a string.
- * - resetDlyDefaultDisplay: Resets the default display delay.
- * - loopTicParam: Resets the default display delay and stores funcToCall in hook 1 (onLoopTic).
- * - loopTicParam2: Same for hook 2 (onLoopTic2, funcToCall2).
- * - commun2_1: Common function called by buttonFuncLevel2_1_X functions.
+ * - resetDlyDefaultDisplay: Resets the default display delay (called by singleClick / doubleClick).
+ * - freezeDisplay: Stops the periodic refresh of the default display (first step of the output commands).
  * - _startWatering, _stopWatering, _startIrrigation, _stopIrrigation, _startPowerCooking, _stopPowerCooking,
  *   _startVMC, _stopVMC, _startWateringLemon, _stopWateringLemon, _startPowerPac, _stopPowerPac: Functions
  *   called by buttonFuncLevel2_1_X functions.
  * - _ioDisplay: Returns to the default display.
- * - reboot: Reboots the ESP32.
- * - _reboot: Sets onLoopTic to reboot.
+ * - _reboot: Reboots the ESP32.
  * - _summerTimeOn, _summerTimeOff: Functions called by buttonFuncLevel2_3_X functions.
  * - logSet<VAL>: Template called by buttonFuncLevel2_4_X (log on / off).
  * - updateScheduledGlobalParam: Updates scheduled global parameters.
@@ -123,8 +88,9 @@
  * - apply: Common function called by buttonFuncLevel2_2_X functions.
  * - setParamWatering, setParamTankFilling, setParamLemonWaterring, setParamSuppressorFilling: Functions
  *   called by buttonFuncLevel2_2_X functions.
- * - encoderSetTime: Sets up the encoder to handle time setting with single and double click actions.
- * - encoderOutputTask2: Handles the encoder output task with specified functions for on and off states.
+ * - doubleClickOnOff, doubleClickSet: Double click of the On/Off pages and of the duration pages.
+ * - encoderSetTime: Draws the duration page and installs its clicks (single = quit, double = doubleClickSet).
+ * - encoderOutputTask2: Draws the On/Off page and installs its clicks (single = quit, double = doubleClickOnOff).
  * - menuTask: Generic scrolling menu entry (tables outputFuncs, scheduledFuncs, logFuncs, summerFuncs, timerFuncs, level0Funcs).
  * - encoderOutputTask: Task to handle encoder output and update display accordingly.
  * - encoderScheduledActionTask: Handles the encoder scheduled action task.
@@ -133,17 +99,14 @@
  * - encoderTimerTask: Task function to handle the encoder timer logic.
  * - encoderLevel0Task: Handles the encoder level 0 task.
  * - on_rotary: Updates the encoded value and calls the function pointed to by onRotary.
- * - loopTic: Prepares the context switch by setting up a function pointer used in the loop.
- * - loopTic2: Prepares the context switch by setting up a function pointer used in the loop.
  * - buttonFuncLevel0: Entry point called by displayPrint1 on rotary button press.
  * - communFuncLevel1: Executes a function within specified boundaries and sets up rotary encoder handling.
  * - buttonFuncLevel1_1, buttonFuncLevel1_2, buttonFuncLevel1_3, buttonFuncLevel1_4, buttonFuncLevel1_5:
  *   Functions called by the main menu.
- * - buttonFuncParam: Allows passing two parameters to a function pointer.
- * - prepareOnOff: Prepares the on/off functions and initializes the encoder.
+ * - prepareOnOff: Stores the on/off functions (pageOn, pageOff), initializes the encoder and draws the page.
  * - buttonFuncLevel2_1_0, buttonFuncLevel2_1_1, buttonFuncLevel2_1_2, buttonFuncLevel2_1_3, buttonFuncLevel2_1_4,
  *   buttonFuncLevel2_1_5: Functions called by the second level menu for on/off commands.
- * - prepareTimerSet: Prepares the timer settings and initializes the encoder.
+ * - prepareTimerSet: Stores the validation function (pageSet), initializes the encoder and draws the page.
  * - buttonFuncLevel2_2_0, buttonFuncLevel2_2_1, buttonFuncLevel2_2_2, buttonFuncLevel2_2_3: Functions called by
  *   the second level menu for timer settings.
  * - buttonFuncLevel2_3_0: Function called by the second level menu for summer/winter time settings.
@@ -184,20 +147,21 @@ typedef void (*Func)();
 
   Remarques générales :
   A chaque rotation du bouton rotary la fonction affectée au pointeur de fonction onRotary est appelé.
-  A chaque appuy sur l'axe du bouton, les fonctions affectées pointeurs de fonctions onSingleClick et 
-  onDoubleClic sont appelées
-  - les fonctions appelées par le pointeur de fonction onRotary sont hors contexte ISR
-  - les fonctions appelées par les pointeurs de fonction onSingleClick et onDoubleClic sont appelées par
-    button.tick(), donc depuis loop (plus de contexte ISR)
+  A chaque appuy sur l'axe du bouton, la fonction affectée au pointeur de fonction onSingleClick ou
+  onDoubleClick est appelée.
+  Tout s'exécute dans la tâche loop, jamais en ISR :
+  - onRotary est appelé par rotary_loop() (via on_rotary) ;
+  - onSingleClick et onDoubleClick sont appelés par button.tick() (via les callbacks singleClick() et
+    doubleClick() de rotary_encoder.cpp, qui relancent d'abord la temporisation de retour à l'affichage
+    par défaut).
 
   Affichage des opérations et des états sur lcd display
   -----------------------------------------------------
-  L'affichage sur l'écran LCD doit se faire dans un contexte d'execution hors ISR
-  du fait de la communication avec l'interface de l'écran utilisant le protocole I2C.
-  Les échanges avec ce protoloce sont sous interruptions.
-  Les fonctions de clic s'exécutaient dans une ISR, ce qui interdisait d'y utiliser l'afficheur LCD ;
-  ce problème était contourné par un changement de contexte (voir plus loin). Le mécanisme est conservé :
-  l'action s'exécute à l'appel suivant du crochet, juste après button.tick() dans le même passage de loop.
+  L'affichage sur l'écran LCD ne doit pas se faire en ISR du fait de la communication avec
+  l'interface de l'écran utilisant le protocole I2C (échanges sous interruptions).
+  Le bouton n'étant plus lu par interruption, les fonctions de clic affichent sur le LCD, commandent les
+  relais et écrivent en flash directement. (Avant, elles s'exécutaient dans une ISR et passaient par un
+  crochet appelé dans loop pour changer de contexte : ce mécanisme n'existe plus.)
 
   Choix des opérations à exécuter affichées sur l'écran LCD
   ---------------------------------------------------------
@@ -206,93 +170,34 @@ typedef void (*Func)();
   avec pour paramètre la valeur encodée située dans la gamme setBoundaries(min, max).
   Cette valeur est mémorisée dans une variable globale rotary,
   puis l'affichage est mis à jour via une fonction appelée par le pointeur de fonction onRotary
-  initialisé sur la fonction à exécuter. 
-  Le contexte d'exécution est hors ISR (il fait parti de loop).
+  initialisé sur la fonction à exécuter.
 
   Déclenchement des opérations à exécuter
   ---------------------------------------
   Les opérations sont déclenchées par appuy sur le bouton de l'encodeur.
-  Deux type d'appuy sont pris en compte : single clic et double clic.
-  Suivant le type d'appuy, les fonctions pointées par onSingleClick ou onDoubleClick sont appelées.
-  Ces fonctions sont appelées par button.tick() depuis loop. Elles doivent rester brèves et préparer le travail :
-  l'action elle-même (LCD, relais, flash) est exécutée par les crochets de loop, de la façon suivante :
-  Les fonctions appelées initialisent des pointeurs de fonction sur la tâche à exécuter, puis mettent en place
-  un crochet appelé dans la boucle loop. 
-  Ce crochet appele la (les) fonction(s) souhaitées via les pointeurs de fonctions initialisés par le callback du clic.
-  
-  // Dans loop
-      onLoopTic();  // le crochet 
+  Deux type d'appuy sont pris en compte : single clic et double clic (OneButton signale le single clic
+  après la fenêtre de double clic, environ 400 ms, et le double clic une seule fois).
+  La page affichée installe les fonctions de ses clics quand elle se dessine :
+  - pages de liste (menuTask, encoderLevel0Task) : onSingleClick = fonction de l'entrée choisie ;
+    le double clic ne fait rien (onDoubleClick = nullFunc, remis par displayPrint1) ;
+  - pages On/Off (prepareOnOff, encoderOutputTask2) : single clic = quitter (_ioDisplay) ;
+    double clic = doubleClickOnOff, qui exécute pageOn() ou pageOff() suivant rotary puis redessine
+    la page avec MSG_OK ;
+  - pages de réglage des durées (prepareTimerSet, encoderSetTime) : single clic = quitter (_ioDisplay) ;
+    double clic = doubleClickSet, qui exécute pageSet() (setParamXxx : enregistrement en flash) puis
+    redessine la page avec MSG_OK.
+  pageOn, pageOff et pageSet sont des variables statiques renseignées par prepareOnOff et prepareTimerSet.
 
-  Déclaration de onLoopTic
-  onLoopTic est un pointeur de fonction initialisé sur la fonction à exécuter
-
-  void (*onLoopTic)();
-
-  Exemple : le pointeur de fonction onDoubleClick reçoit en paramètre la fonction à appeler
-  lors du double clic (voir ci dessous le mécanisme permettant de passer un paramètre à un pointeur de fonction).
-  onDoubleClick = loopTicParam; // loopTicParam() sera appelé sur le doubleClick
-
-  // Déclaration du pointeur de fonction utilisé par loopTicParam
-  void (*funcToCall)();
-
-  //Appelé par onDoubleClick
-  void loopTicParam() {
-    // Déclaration d'un pointeur de fonction
-    void (*myFunctionPtr)(void (*function)());
-    myFunctionPtr = &loopTic;
-    (*myFunctionPtr)(funcToCall);
-  }
-
-  Cette fonction déclare un pointeur de fonction *myFunctionPtr
-    void (*myFunctionPtr)(void (*function)());
-  recevant en paramètre un pointeur de fonction *function
-    void (*function)();
-
-  puis myFunctionPtr est initialisé avec l'adresse de loopTic
-  Nota : loopTic doit être une fonction recevant comme paramêtre 
-  un pointeur de fonction :
-
-  void loopTic(void (*function)())
-
-  Conformément à la déclaration void (*myFunctionPtr)(void (*function)());
-  lopTic est ensuite appelé par (*myFunctionPtr)(funcToCall) avec comme
-  paramètre l'adresse d'une fonction funcToCall (voir plus haut).
-  loopTic affecte cette valeur au crochet : onLoopTic = function
-
-  void loopTic(void (*function)()) {
-     onLoopTic = function;
-  }
-
-  // Puis dans loop le crochet onLoopTic() appele funcToCall
-
-  Exemple :
-  funcToCall = myFunc;
-  onDoubleClick = loopTicParam;
-  // doubleClick sur le bouton rotaty
-  // loopTicParam() -> loopTic(func) => met en place le crochet
-  // Dans loop
-   void loop {
-     ...
-     onLoopTic(); // appel de myFunc
-     ...
-   }
-
-  Une fois utilisé, le crochet est annihilé
-   en faisant pointer onLoopTic
-  sur une fonction vide :
-    onLoopTic = nullFunc
-
-    void nullFunc() {
-    }
+  Exemple (page "Force output" > arrosage, rotary = 0) :
+    double clic -> doubleClickOnOff() -> msgOk = MSG_OK ; pageOn() = _startWatering() ; redessin de la page
 
   Nota :
-  Pour exécuter des fonctions diverses (avec passage de paramètre) sur le même appel de fonction onRotary,
-  on utilise le même mécanisme sans necessiter de crochet dans loop [onRotary est hors isr].
-  Il suffit de faire pointer onRotary sur différentes fonctions suivant les besoins.
+  Pour exécuter des fonctions diverses sur le même appel de fonction onRotary,
+  il suffit de faire pointer onRotary sur différentes fonctions suivant les besoins.
 
 */
 
-// Utilisé pour annihiler les crochets dans loop()
+// Valeur par défaut des pointeurs onRotary, onDoubleClick, display
 void nullFunc() {
 }
 
@@ -375,87 +280,62 @@ unsigned testPortIO_I() {
 */
 
 /**
- * @brief Relance la temporisation de retour à l'affichage par défaut (delay DLY_DEFAULT_SCREEN) (appelé à chaque clic,
- *        donc depuis la tâche loop : le bouton n'est plus lu par interruption).
+ * @brief Relance la temporisation de retour à l'affichage par défaut (delay DLY_DEFAULT_SCREEN).
+ *        Appelé à chaque clic (singleClick / doubleClick de rotary_encoder.cpp), donc depuis la
+ *        tâche loop : le bouton n'est plus lu par interruption.
  */
-inline void resetDlyDefaultDisplay() {
+void resetDlyDefaultDisplay() {
   t_stop(tache_t_defaultDisplay);
   t_start(tache_t_defaultDisplay);
 }
 
-/**
- * @brief Appelé par onSingleClick / onDoubleClick.
- *        Mémorise funcToCall dans le crochet 1 de loop() (onLoopTic) : elle sera
- *        exécutée hors du contexte du bouton.
- */
-void loopTicParam() {
-  resetDlyDefaultDisplay();
-  loopTic(funcToCall);
-}
-
-/**
- * @brief Idem avec le crochet 2 (onLoopTic2) et funcToCall2.
- *        Permet d'associer une fonction au clic simple et une autre au double clic
- *        (voir encoderOutputTask2).
- */
-void loopTicParam2() {
-  resetDlyDefaultDisplay();
-  loopTic2(funcToCall2);
-}
-
-//-------------------------------------------
-// Fonctions appelées par un double click
-// Ces fonctions sont mises hors ISR par un 
-// crochet dans loop
-//-------------------------------------------
-
 //-------------------------------------------
 // Fonctions appelées par buttonFuncLevel2_1_X
 //-------------------------------------------
-void commun2_1() {
+// Gèle le rafraîchissement périodique de l'affichage par défaut (display) : la page courante
+// reste affichée. Premier geste de chaque commande de sortie.
+static void freezeDisplay() {
   display = nullFunc;
-  msgOk = MSG_OK;
-  onLoopTic = buttonFuncParam;
 }
 
 void _startWatering() {
-  commun2_1();
+  freezeDisplay();
   startWatering(TIMEOUT);
 }
 
 void _stopWatering() {
-  commun2_1();
+  freezeDisplay();
   stopWatering();
 }
 
 void _startIrrigation() {
   // Serial.println("Start irrigation");
-  commun2_1();
+  freezeDisplay();
   startTankFilling();
 }
 
 void _stopIrrigation() {
-  commun2_1();
+  freezeDisplay();
   stopTankFilling();
 }
 
 void _startPowerCooking() {
-  commun2_1();
+  freezeDisplay();
   on(O_FOUR);
 }
 
 void _stopPowerCooking() {
-  commun2_1();
+  freezeDisplay();
   off(O_FOUR);
 }
 
 void _startVMC() {
-  commun2_1();
+  freezeDisplay();
   setVmc(CMD_VMC_SLOW);
 }
 
 void _stopVMC() {
-  commun2_1();
+  freezeDisplay();
   setVmc(CMD_VMC_OFF);
 }
 
@@ -463,7 +343,7 @@ void _stopVMC() {
 // la durée du monostable est relue dans dlyParam, sinon une durée modifiée dans le menu
 // local n'était prise en compte qu'après un redémarrage ou une commande MQTT.
 void _startWateringLemon() {
-  commun2_1();
+  freezeDisplay();
   setDelay(tache_t_cmdEvEst, secToTicks(cDlyParam->get(EAST_VALVE_ON_TIME)));
   t_start(tache_t_cmdEvEst);
   onVanneEst();
@@ -472,18 +352,18 @@ void _startWateringLemon() {
 // offVanneEst() coupe les relais et arrête aussi l'astable monoDebit (réglage du débit)
 // que le seul off() laissait tourner ; c'est ce que fait la commande MQTT d'arrêt.
 void _stopWateringLemon() {
-  commun2_1();
+  freezeDisplay();
   t_stop(tache_t_cmdEvEst);
   offVanneEst();
 }
 
 void _startPowerPac() {
-  commun2_1();
+  freezeDisplay();
   startPac();
 }
 
 void _stopPowerPac() {
-  commun2_1();
+  freezeDisplay();
   stopPac();
 }
 
@@ -491,21 +371,15 @@ void _stopPowerPac() {
 // Retour à l'affichage par défaut avec temporisation coupure éclairage LCD
 //----------------------------------------------------------------------
 void _ioDisplay() {
-  onLoopTic = nullFunc;
-  onLoopTic2 = nullFunc;
   onRotary = nullFunc;
   ioDisplay();
   display = ioDisplay;
   t_start(tache_t_backLight2);
 }
 
-void reboot() {
-  ESP.restart();
-}
-
-// Sur les ESP32E le reboot doit être appelé hors ISR !!!
+// Sur les ESP32E le reboot doit être appelé hors ISR : ici on est dans loop (callback de button.tick()).
 void _reboot() {
-  onLoopTic = reboot;
+  ESP.restart();
 }
 
 // Fonctions appelées par buttonFuncLevel2_3_X
@@ -516,10 +390,7 @@ static void setSummerTime(int offset) {
     cDlyParam->set(SUMMER_TIME, offset);
     apply();
     ESP.restart();
-    return;
   }
-  msgOk = MSG_OK;
-  onLoopTic = buttonFuncParam;
 }
 
 void _summerTimeOn() {
@@ -531,7 +402,7 @@ void _summerTimeOff() {
 }
 
 // Fonctions appelées par buttonFuncLevel2_4_X
-// apply() enregistre le paramètre et prépare l'affichage de confirmation
+// apply() enregistre le paramètre ; MSG_OK est affiché par doubleClickOnOff
 template <int VAL> static void logSet() {
   cDlyParam->set(LOG_STATUS, VAL);
   apply();
@@ -541,11 +412,8 @@ template <int VAL> static void logSet() {
 // Fonctions appelées par buttonFuncLevel2_5_x
 //---------------------------------------------
 void updateScheduledGlobalParam() {
-  // onLoopTic = nullFunc;
   display = nullFunc;
   fileGlobalScheduledParam->writeFile(cGlobalScheduledParam->getStr(), "w");
-  msgOk = MSG_OK;
-  onLoopTic = buttonFuncParam;
 }
 
 // Active (1) ou désactive (0) la programmation horaire d'un dispositif
@@ -555,12 +423,11 @@ template <int DEVICE, int VAL> static void schedSet() {
 }
 
 //----------------------------------------------------------------------
-// Commun aux fonctions appelées par buttonFuncLevel2_2_X
+// Commun aux fonctions appelées par buttonFuncLevel2_2_X, logSet et setSummerTime :
+// enregistre dlyParam en flash
 //----------------------------------------------------------------------
 void apply() {
   fileDlyParam->writeFile(cDlyParam->getStr(), "w");
-  msgOk = MSG_OK;
-  onLoopTic = buttonFuncParam;
 }
 
 //----------------------------------------------------------------------
@@ -588,19 +455,23 @@ void setParamSuppressorFilling() {
 }
 
 //--------------------------------------------------------
+// Pages "On/Off" et "réglage d'une durée"
+//--------------------------------------------------------
+// Actions de la page affichée, renseignées par prepareOnOff / prepareTimerSet
+static Func pageOn;      // double clic quand rotary == 0 ("On")
+static Func pageOff;     // double clic quand rotary == 1 ("Off")
+static Func pageSet;     // double clic de la page de réglage d'une durée (setParamXxx)
+
+static void doubleClickOnOff();
+static void doubleClickSet();
 
 /**
- * @brief Sets up the encoder to handle time setting with single and double click actions.
- * 
- * This function configures the encoder to display the maximum time and sets up the actions
- * to be performed on single and double clicks. It updates the LCD display with relevant
- * messages and sets the callback functions for single and double click events.
- * 
- * @param funcToCallOnSingleClick Function to be called when a single click is detected.
- * @param funcToCallOnDoubleClick Function to be called when a double click is detected.
+ * @brief Dessine la page de réglage d'une durée et installe ses clics.
+ *
+ * Clic simple : quitter (retour à l'affichage par défaut). Double clic : valider (doubleClickSet).
+ * Appelée à l'ouverture de la page (prepareTimerSet) et à chaque rotation de l'encodeur (onRotary).
  */
-void encoderSetTime(void (*funcToCallOnSingleClick)(), void (*funcToCallOnDoubleClick)()) {
-  onLoopTic = nullFunc;
+static void encoderSetTime() {
   char buffer[21];
   snprintf(buffer, sizeof(buffer), "Max time = %d %s", rotary, unit);
   lcdPrintString(Dbl_Push_to_validate, 0, 0, true);
@@ -608,58 +479,59 @@ void encoderSetTime(void (*funcToCallOnSingleClick)(), void (*funcToCallOnDouble
   lcdPrintString(buffer, 2, 0, true);
   lcdPrintString(msgOk, 3, 2, true);
   msgOk = "";
-  // Comme encoderOutputTask2 : chaque clic passe par un crochet de loop(). Le double clic
-  // enregistre en flash : il ne doit pas s'exécuter dans le contexte du bouton.
-  onSingleClick = loopTicParam2;
-  funcToCall2 = funcToCallOnSingleClick;
-  onDoubleClick = loopTicParam;
-  funcToCall = funcToCallOnDoubleClick;
+  onSingleClick = _ioDisplay;
+  onDoubleClick = doubleClickSet;
 }
 
 /**
- * @brief Handles the encoder output task with specified functions for on and off states.
+ * @brief Dessine la page On/Off (msgOnOff[rotary]) et installe ses clics.
  *
- * This function sets up the display messages and assigns the appropriate functions
- * to be called based on the rotary encoder's state. It updates the display with
- * instructions and sets the function pointers for single and double click actions.
- *
- * @param funcOn Function to be called when the rotary encoder is in the "on" state.
- * @param funcOff Function to be called when the rotary encoder is in the "off" state.
+ * Clic simple : quitter (retour à l'affichage par défaut). Double clic : valider (doubleClickOnOff).
+ * Appelée à l'ouverture de la page (prepareOnOff) et à chaque rotation de l'encodeur (onRotary).
  */
-void encoderOutputTask2(void (*funcOn)(), void (*funcOff)()) {
-  onLoopTic = nullFunc;
+static void encoderOutputTask2() {
   lcdPrintString(Dbl_Push_to_validate, 0, 0, true);
   lcdPrintString(Push_to_Quit, 1, 0, true);
   lcdPrintString(msgOnOff[rotary], 2, 0, true);
   lcdPrintString(msgOk, 3, 2, true);
   msgOk = "";
-  onSingleClick = loopTicParam2;
-  funcToCall2 = _ioDisplay;
-  onDoubleClick = loopTicParam;
+  onSingleClick = _ioDisplay;
+  onDoubleClick = doubleClickOnOff;
+}
+
+// Double clic d'une page On/Off : exécute l'action choisie puis redessine la page avec MSG_OK
+static void doubleClickOnOff() {
+  msgOk = MSG_OK;
   switch (rotary) {
   case 0:
-    funcToCall = funcOn;
+    pageOn();
     break;
   case 1:
-    funcToCall = funcOff;
+    pageOff();
     break;
   }
+  encoderOutputTask2();
+}
+
+// Double clic d'une page de réglage : enregistre la valeur puis redessine la page avec MSG_OK
+static void doubleClickSet() {
+  msgOk = MSG_OK;
+  pageSet();
+  encoderSetTime();
 }
 
 /**
  * @brief Entrée générique d'un menu à défilement : affiche l'entrée courante (ligne 2)
  *        et prépare l'action du clic simple.
  * @param msgs  textes du menu
- * @param funcs fonction à appeler (hors ISR, via loopTicParam) pour chaque entrée
+ * @param funcs fonction appelée par le clic simple pour chaque entrée
  * @param n     nombre d'entrées (tables msgs et funcs de même taille)
  */
 static void menuTask(const char* const* msgs, const Func* funcs, size_t n) {
-  onLoopTic = nullFunc;
   if (rotary < 0 || (size_t)rotary >= n)
     return;                        // hors menu : ni affichage, ni action
   lcdPrintString(msgs[rotary], 2, 0, true);
-  onSingleClick = loopTicParam;
-  funcToCall = funcs[rotary];
+  onSingleClick = funcs[rotary];
 }
 
 // Menu "Force output"
@@ -723,8 +595,7 @@ static_assert(NB_ELEM(level0Funcs) == NB_ELEM(msgRotary), "level0Funcs / msgRota
  * - Stops the backlight timeout task.
  * - Turns on the LCD display.
  * - Prints selection and validation messages on the LCD.
- * - Sets the single click action to loopTicParam.
- * - Based on the rotary value, sets the function to call:
+ * - Based on the rotary value, sets the single click function:
  *   - 0: Force output (buttonFuncLevel1_1)
  *   - 1: Set timer parameters (buttonFuncLevel1_2)
  *   - 2: Set scheduled actions (buttonFuncLevel1_5)
@@ -742,10 +613,9 @@ void encoderLevel0Task() {
   lcdPrintString(Select_function, 0, 1, true);
   lcdPrintString(Push_to_validate, 1, 1, true);
   lcdPrintString(msgRotary[rotary], 2, 0, true);
-  onSingleClick = loopTicParam;
   // En fonction de la valeur encodée
   if (rotary >= 0 && (size_t)rotary < NB_ELEM(level0Funcs))
-    funcToCall = level0Funcs[rotary];
+    onSingleClick = level0Funcs[rotary];
 }
 
 /*
@@ -759,31 +629,12 @@ void on_rotary(long value) {
   onRotary();
 }
 
-/*
- * Appelé par loopTicParam via un pointeur de fonction
- * Ne pas appeler directement
- * Appelé depuis un callback du bouton (button.tick() dans loop)
- * Prépare l'exécution différée : mise en place d'un pointeur de fonction
- * utilisé dans loop (loop appelle onLoopTic)
- */
-
-void loopTic(void (*func)()) {
-  // Serial.println("loopTic");
-  onLoopTic = func;
-}
-
-void loopTic2(void (*func)()) {
-  // Serial.println("loopTic");
-  onLoopTic2 = func;
-}
-
 //------------------------------------------
 // Point d'entrée
 // Hors ISR appelé par displayPrint1 sur
 // appuy du bouton rotary
 //------------------------------------------
 void buttonFuncLevel0() {
-  onLoopTic = nullFunc;
   setBoundaries(0, (sizeof(msgRotary) / sizeof(msgRotary[0])) - 1);
   setEncoder(0);
   rotary = 0;
@@ -799,8 +650,7 @@ void buttonFuncLevel0() {
 /**
  * @brief Executes a function within specified boundaries and sets up rotary encoder handling.
  *
- * This function sets up the environment by initializing the loop tick function to a null function,
- * setting the boundaries, resetting the encoder, and initializing the rotary variable. It then
+ * This function sets the boundaries, resets the encoder and initializes the rotary variable. It then
  * executes the provided function and sets up the rotary encoder to call the provided function on
  * rotary events.
  *
@@ -808,7 +658,6 @@ void buttonFuncLevel0() {
  * @param func A pointer to the function to be executed and set for rotary events.
  */
 void communFuncLevel1(int h_boundarie, void (*func)()) {
-  onLoopTic = nullFunc;
   setBoundaries(0, h_boundarie);
   setEncoder(0);
   rotary = 0;
@@ -819,7 +668,7 @@ void communFuncLevel1(int h_boundarie, void (*func)()) {
 //--------------------------------------------------------
 //   Menu principal
 //   Fonctions communes aux buttonFuncLevel1_X
-//   Prépare l'appel au paramètrage (hors ISR)
+//   Ouvre la page de liste correspondante
 //--------------------------------------------------------
 // Forçage des sorties
 void buttonFuncLevel1_1() {
@@ -846,49 +695,27 @@ void buttonFuncLevel1_5() {
   communFuncLevel1((sizeof(msgScheduledAction) / sizeof(msgScheduledAction[0])) - 1, encoderScheduledActionTask);
 }
 
-//---------------------------------------------------------------------
-// buttonFuncParam() permet d'utiliser un pointeur de fonction
-// en utilisant deux paramètres
-// Utilisé par toutes les fonctions buttonFuncLevel2_X_Y
-//--------------------------------------------------------------------- 
-
-// Déclaration des pointeurs de fonction à appeler par myFunctionPtr
-void (*paramFunc1)();
-void (*paramFunc2)();
-// Pointeur de fonction recevant en paramètre deux pointeurs de fonction
-void (*myFunctionPtr)(void (*func1)(), void (*func2)());
-
-// Permet de passer deux paramètres à un pointeur de fonction
-void buttonFuncParam() {
-  if (myFunctionPtr)
-    (*myFunctionPtr)(paramFunc1, paramFunc2);
-}
-
 //--------------------------------------------------------
 //   Fonctions commune aux buttonFuncLevel2_1_X et 
 //   buttonFuncLevel2_3_X
-//   Prépare l'appel au paramètrage (hors ISR)
+//   Ouvre la page On/Off
 //--------------------------------------------------------
-void prepareOnOff(void (*funcOn)(), void (*funcOff)()) {
-  onLoopTic = nullFunc;
+static void prepareOnOff(Func funcOn, Func funcOff) {
   // rotary sert d'indice dans msgOnOff[2] : toute valeur lue dans un fichier est ramenée à 0 ou 1
   rotary = rotary ? 1 : 0;
   setBoundaries(0, (sizeof(msgOnOff) / sizeof(msgOnOff[0])) - 1);
   setEncoder(rotary);
-  // rotary = 0;
-  // Fonctions à appeler par encoderOutputTask2
-  paramFunc1 = funcOn;
-  paramFunc2 = funcOff;
-  encoderOutputTask2(funcOn, funcOff);
-  // Pointer le pointeur de fonction sur la fonction à appeler
-  myFunctionPtr = &encoderOutputTask2;
-  onRotary = buttonFuncParam;
+  // Actions du double clic (voir doubleClickOnOff)
+  pageOn = funcOn;
+  pageOff = funcOff;
+  encoderOutputTask2();
+  // Puis redessin à chaque rotation de l'encodeur
+  onRotary = encoderOutputTask2;
 }
 
 //--------------------------------------------------------
 //   Fonctions buttonFuncLevel2_1_X
 //   Commande On Off sur les sorties
-//   Fonction hors IRS appelées indirectement par loopTic
 //--------------------------------------------------------
 // Commande arrosage
 void buttonFuncLevel2_1_0() {
@@ -923,8 +750,8 @@ void buttonFuncLevel2_1_5() {
 }
 
 //--------------------------------------------------------
-//   Fonctions commune (hors ISR) aux buttonFuncLevel2_2_X
-//   Prépare l'appel au paramètrage 
+//   Fonctions commune aux buttonFuncLevel2_2_X
+//   Ouvre la page de réglage d'une durée
 //--------------------------------------------------------
 
 /**
@@ -935,14 +762,12 @@ void buttonFuncLevel2_1_5() {
  * @param currentValue valeur actuelle (ramenée dans [min, max] : un fichier altéré peut
  *                     contenir n'importe quoi)
  * @param unitLabel    unité affichée ("mn" ou "s")
- * @param func1        clic simple : quitter
- * @param func2        double clic : valider
+ * @param setFunc      double clic : valide (setParamXxx) ; le clic simple quitte (_ioDisplay)
  */
-void prepareTimerSet(int min, int max,
+static void prepareTimerSet(int min, int max,
   int currentValue, const char* unitLabel,
-  void (*func1)(), void (*func2)()) {
+  Func setFunc) {
 
-  onLoopTic = nullFunc;
   if (currentValue < min) currentValue = min;
   if (currentValue > max) currentValue = max;
   // L'unité doit être connue avant le premier affichage
@@ -950,17 +775,15 @@ void prepareTimerSet(int min, int max,
   setBoundaries(min, max);
   setEncoder(currentValue);
   rotary = currentValue;
-  paramFunc1 = func1;
-  paramFunc2 = func2;
-  encoderSetTime(func1, func2);
-  myFunctionPtr = &encoderSetTime;
-  onRotary = buttonFuncParam;
+  pageSet = setFunc;
+  encoderSetTime();
+  // Puis redessin à chaque rotation de l'encodeur
+  onRotary = encoderSetTime;
 }
 
 //--------------------------------------------------------
 //   Fonctions buttonFuncLevel2_2_X
 //   Paramètrage des valeurs par défaut des temporisateurs
-//   Fonction hors IRS (appelées indirectement par loopTic)
 //--------------------------------------------------------
 
 // Durée d'arrosage max
@@ -971,7 +794,6 @@ void buttonFuncLevel2_2_0() {
     MaxTimeOutWaterring / 60,
     cDlyParam->get(TIME_WATERING) / 60,
     "mn",
-    _ioDisplay,
     setParamWatering);
 }
 
@@ -983,7 +805,6 @@ void buttonFuncLevel2_2_1() {
     MaxTimeTankFilling,
     cDlyParam->get(TIME_TANK_FILLING),
     "s",
-    _ioDisplay,
     setParamTankFilling);
 }
 
@@ -995,7 +816,6 @@ void buttonFuncLevel2_2_2() {
     MaxTimeOutWaterringEV_Est / 60,
     cDlyParam->get(EAST_VALVE_ON_TIME) / 60,
     "mn",
-    _ioDisplay,
     setParamLemonWaterring);
 }
 
@@ -1006,14 +826,12 @@ void buttonFuncLevel2_2_3() {
     MaxTimeOutSupressor,
     cDlyParam->get(TIME_SUPRESSOR),
     "s",
-    _ioDisplay,
     setParamSuppressorFilling);
 }
 
 //--------------------------------------------------------
 //   Fonctions buttonFuncLevel2_3_X
 //   Paramètre heure d'été / hivers
-//   Fonction hors IRS appelées indirectement par loopTic
 //--------------------------------------------------------
 // Heure été/hivers
 void buttonFuncLevel2_3_0() {
@@ -1028,7 +846,6 @@ void buttonFuncLevel2_3_0() {
 //--------------------------------------------------------
 //   Fonctions buttonFuncLevel2_4_X
 //   Paramètre enregistrement logs
-//   Fonction hors IRS appelées indirectement par loopTic
 //--------------------------------------------------------
 // Logs on/off
 void buttonFuncLevel2_4_0() {
@@ -1041,7 +858,6 @@ void buttonFuncLevel2_4_0() {
 //--------------------------------------------------------
 //   Fonctions buttonFuncLevel2_5_X
 //   Paramètrage des actions programmées
-//   Fonction hors IRS appelées indirectement par loopTic
 //--------------------------------------------------------
 // Validation programmtion electroménager
 void buttonFuncLevel2_5_0() {
